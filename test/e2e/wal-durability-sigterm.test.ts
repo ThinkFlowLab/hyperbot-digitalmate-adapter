@@ -90,7 +90,7 @@ test("[E2E] SQLite WAL durability, concurrent writes, SIGTERM checkpoint, PRAGMA
       const id = ++runSeq;
       res.writeHead(201).end(
         JSON.stringify({
-          message: { id: `u-wal-${id}`, conversationId: "conv-wal", text: body.text },
+          message: { id: `u-wal-${id}`, conversationId: "conv-wal", text: body.input },
           runs: [{ id: `run-wal-${id}`, conversationId: "conv-wal", state: "completed", attempt: 1 }],
         }),
       );

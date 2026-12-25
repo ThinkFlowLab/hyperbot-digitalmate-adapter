@@ -44,7 +44,7 @@ test("[E2E] Push triggers on pending approval & run completion + reverse device.
     if (req.method === "POST" && url.pathname === "/v1/conversations/conv-p1/messages") {
       res.writeHead(201).end(
         JSON.stringify({
-          message: { id: "u-p1", conversationId: "conv-p1", text: body.text },
+          message: { id: "u-p1", conversationId: "conv-p1", text: body.input },
           runs: [{ id: "run-p1", conversationId: "conv-p1", state: "running", attempt: 1 }],
         }),
       );
