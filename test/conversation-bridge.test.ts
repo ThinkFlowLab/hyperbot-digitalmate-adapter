@@ -497,8 +497,10 @@ test("Real Hyperbot SSE: delta: null preview-clear + state 'succeeded' and 'inte
     HYPERBOT_MODEL: "test-model",
   });
 
-  const adapter = createAdapterServer(config);
-  const { port } = await adapter.start();
+  const adapter = createAdapterServer({ config });
+  const running = await adapter.start();
+  const { port } = running;
+  try {
 
   const ws = new WebSocket(`ws://127.0.0.1:${port}/mobile/v1/ws`);
   await new Promise<void>((resolve, reject) => {
@@ -507,7 +509,7 @@ test("Real Hyperbot SSE: delta: null preview-clear + state 'succeeded' and 'inte
   });
   const col = createWsCollector(ws);
 
-  await col.rpc("session.open", { client_features: ["reply_terminal"] });
+  await col.rpc("session.open", { device_capabilities: [] });
 
   // 1. Test delta: null + state: "succeeded"
   const op1 = crypto.randomUUID();
@@ -545,7 +547,10 @@ test("Real Hyperbot SSE: delta: null preview-clear + state 'succeeded' and 'inte
   assert.equal(reply2.status, "stopped");
 
   ws.close();
-  await adapter.close();
-  await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  } finally {
+    await running.close();
+    mockHyperbot.closeAllConnections();
+    await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
