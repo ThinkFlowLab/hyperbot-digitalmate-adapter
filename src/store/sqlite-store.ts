@@ -1,0 +1,369 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Change, ProjectionKind, Receipt } from "../hmc1/types.js";
+import { hashPayload, Hmc1ProtocolError } from "../hmc1/validation.js";
+
+export type BeginOperationResult =
+  | { kind: "new"; receipt: Receipt }
+  | { kind: "replay"; receipt: Receipt }
+  | { kind: "conflict" };
+
+export interface SyncResult {
+  mode: "snapshot" | "delta";
+  changes: Change[];
+  cursor: string;
+  has_more: boolean;
+}
+
+interface DecodedCursor {
+  v: 1;
+  rev: number;
+  mode: "snapshot" | "delta";
+}
+
+function encodeCursor(c: DecodedCursor): string {
+  return Buffer.from(JSON.stringify(c), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw: string): DecodedCursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
+    const obj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    if (
+      !obj ||
+      obj.v !== 1 ||
+      typeof obj.rev !== "number" ||
+      !Number.isInteger(obj.rev) ||
+      obj.rev < 0 ||
+      (obj.mode !== "snapshot" && obj.mode !== "delta")
+    ) {
+      throw new Error("bad cursor");
+    }
+    return parsed as DecodedCursor;
+  } catch {
+    throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Malformed state.sync cursor");
+  }
+}
+
+export class AdapterStore {
+  private readonly db: DatabaseSync;
+  private closed = false;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ":memory:") {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA synchronous = NORMAL;");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS account_meta (
+        account_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS operations (
+        account_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        method TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        receipt_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, operation_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS projections (
+        account_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        value_json TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, kind, object_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_projections_account_rev
+        ON projections (account_id, revision);
+    `);
+  }
+
+  private nextRevision(accountId: string): number {
+    this.db
+      .prepare(
+        `INSERT INTO account_meta (account_id, revision) VALUES (?, 1)
+         ON CONFLICT(account_id) DO UPDATE SET revision = revision + 1`,
+      )
+      .run(accountId);
+    const row = this.db
+      .prepare("SELECT revision FROM account_meta WHERE account_id = ?")
+      .get(accountId) as { revision: number };
+    return row.revision;
+  }
+
+  getLatestRevision(accountId: string): number {
+    const row = this.db
+      .prepare("SELECT revision FROM account_meta WHERE account_id = ?")
+      .get(accountId) as { revision: number } | undefined;
+    return row?.revision ?? 0;
+  }
+
+  beginOperation(
+    accountId: string,
+    operationId: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): BeginOperationResult {
+    const payloadHash = hashPayload(params);
+    const existing = this.db
+      .prepare(
+        "SELECT method, payload_hash, receipt_json FROM operations WHERE account_id = ? AND operation_id = ?",
+      )
+      .get(accountId, operationId) as
+      | { method: string; payload_hash: string; receipt_json: string }
+      | undefined;
+
+    if (existing) {
+      if (existing.method !== method || existing.payload_hash !== payloadHash) {
+        return { kind: "conflict" };
+      }
+      return {
+        kind: "replay",
+        receipt: JSON.parse(existing.receipt_json) as Receipt,
+      };
+    }
+
+    const now = Date.now();
+    const pending: Receipt = {
+      operation_id: operationId,
+      method,
+      status: "pending",
+    };
+    this.db
+      .prepare(
+        `INSERT INTO operations (account_id, operation_id, method, payload_hash, status, receipt_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(accountId, operationId, method, payloadHash, "pending", JSON.stringify(pending), now, now);
+
+    return { kind: "new", receipt: pending };
+  }
+
+  saveOperationReceipt(accountId: string, receipt: Receipt): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE operations SET status = ?, receipt_json = ?, updated_at = ?
+         WHERE account_id = ? AND operation_id = ?`,
+      )
+      .run(receipt.status, JSON.stringify(receipt), now, accountId, receipt.operation_id);
+  }
+
+  getOperation(accountId: string, operationId: string): Receipt | null {
+    const row = this.db
+      .prepare("SELECT receipt_json FROM operations WHERE account_id = ? AND operation_id = ?")
+      .get(accountId, operationId) as { receipt_json: string } | undefined;
+    return row ? (JSON.parse(row.receipt_json) as Receipt) : null;
+  }
+
+  upsertObject(
+    accountId: string,
+    kind: ProjectionKind,
+    objectId: string,
+    value: Record<string, unknown>,
+  ): { revision: number } {
+    const rev = this.nextRevision(accountId);
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO projections (account_id, kind, object_id, revision, deleted, value_json, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT(account_id, kind, object_id) DO UPDATE SET
+           revision = excluded.revision,
+           deleted = 0,
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(accountId, kind, objectId, rev, JSON.stringify(value), now);
+    return { revision: rev };
+  }
+
+  deleteObject(accountId: string, kind: ProjectionKind, objectId: string): { revision: number } {
+    const rev = this.nextRevision(accountId);
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO projections (account_id, kind, object_id, revision, deleted, value_json, updated_at)
+         VALUES (?, ?, ?, ?, 1, NULL, ?)
+         ON CONFLICT(account_id, kind, object_id) DO UPDATE SET
+           revision = excluded.revision,
+           deleted = 1,
+           value_json = NULL,
+           updated_at = excluded.updated_at`,
+      )
+      .run(accountId, kind, objectId, rev, now);
+    return { revision: rev };
+  }
+
+  getObject<T extends Record<string, unknown> = Record<string, unknown>>(
+    accountId: string,
+    kind: ProjectionKind,
+    objectId: string,
+  ): { revision: number; value: T; deleted: boolean } | null {
+    const row = this.db
+      .prepare(
+        "SELECT revision, deleted, value_json FROM projections WHERE account_id = ? AND kind = ? AND object_id = ?",
+      )
+      .get(accountId, kind, objectId) as
+      | { revision: number; deleted: number; value_json: string | null }
+      | undefined;
+    if (!row) return null;
+    return {
+      revision: row.revision,
+      deleted: row.deleted === 1,
+      value: row.value_json ? (JSON.parse(row.value_json) as T) : ({} as T),
+    };
+  }
+
+  listObjects<T extends Record<string, unknown> = Record<string, unknown>>(
+    accountId: string,
+    kind: ProjectionKind,
+  ): Array<{ objectId: string; revision: number; value: T }> {
+    const rows = this.db
+      .prepare(
+        "SELECT object_id, revision, value_json FROM projections WHERE account_id = ? AND kind = ? AND deleted = 0 ORDER BY revision ASC",
+      )
+      .all(accountId, kind) as Array<{ object_id: string; revision: number; value_json: string }>;
+    return rows.map((r) => ({
+      objectId: r.object_id,
+      revision: r.revision,
+      value: JSON.parse(r.value_json) as T,
+    }));
+  }
+
+  syncState(accountId: string, cursorStr: string | undefined, limit: number): SyncResult {
+    const latestRev = this.getLatestRevision(accountId);
+
+    if (!cursorStr) {
+      const rows = this.db
+        .prepare(
+          `SELECT kind, object_id, revision, value_json
+           FROM projections
+           WHERE account_id = ? AND deleted = 0
+           ORDER BY revision ASC
+           LIMIT ?`,
+        )
+        .all(accountId, limit + 1) as Array<{
+        kind: ProjectionKind;
+        object_id: string;
+        revision: number;
+        value_json: string;
+      }>;
+
+      const hasMore = rows.length > limit;
+      const page = hasMore ? rows.slice(0, limit) : rows;
+      const changes: Change[] = page.map((r) => ({
+        kind: r.kind,
+        revision: r.revision,
+        value: JSON.parse(r.value_json) as Record<string, unknown>,
+      }));
+      const nextRev = hasMore ? (page[page.length - 1]?.revision ?? 0) : latestRev;
+      const nextCursor = encodeCursor({
+        v: 1,
+        rev: nextRev,
+        mode: hasMore ? "snapshot" : "delta",
+      });
+      return {
+        mode: "snapshot",
+        changes,
+        cursor: nextCursor,
+        has_more: hasMore,
+      };
+    }
+
+    const decoded = decodeCursor(cursorStr);
+    if (decoded.rev > latestRev) {
+      throw new Hmc1ProtocolError("CURSOR_EXPIRED", "Cursor revision is ahead of current server state");
+    }
+
+    if (decoded.mode === "snapshot") {
+      const rows = this.db
+        .prepare(
+          `SELECT kind, object_id, revision, value_json
+           FROM projections
+           WHERE account_id = ? AND deleted = 0 AND revision > ?
+           ORDER BY revision ASC
+           LIMIT ?`,
+        )
+        .all(accountId, decoded.rev, limit + 1) as Array<{
+        kind: ProjectionKind;
+        object_id: string;
+        revision: number;
+        value_json: string;
+      }>;
+      const hasMore = rows.length > limit;
+      const page = hasMore ? rows.slice(0, limit) : rows;
+      const changes: Change[] = page.map((r) => ({
+        kind: r.kind,
+        revision: r.revision,
+        value: JSON.parse(r.value_json) as Record<string, unknown>,
+      }));
+      const nextRev = hasMore ? (page[page.length - 1]?.revision ?? decoded.rev) : latestRev;
+      return {
+        mode: "snapshot",
+        changes,
+        cursor: encodeCursor({ v: 1, rev: nextRev, mode: hasMore ? "snapshot" : "delta" }),
+        has_more: hasMore,
+      };
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT kind, object_id, revision, deleted, value_json
+         FROM projections
+         WHERE account_id = ? AND revision > ?
+         ORDER BY revision ASC
+         LIMIT ?`,
+      )
+      .all(accountId, decoded.rev, limit + 1) as Array<{
+      kind: ProjectionKind;
+      object_id: string;
+      revision: number;
+      deleted: number;
+      value_json: string | null;
+    }>;
+
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const changes: Change[] = page.map((r) =>
+      r.deleted === 1
+        ? { kind: r.kind, revision: r.revision, deleted_id: r.object_id }
+        : {
+            kind: r.kind,
+            revision: r.revision,
+            value: JSON.parse(r.value_json ?? "{}") as Record<string, unknown>,
+          },
+    );
+    const nextRev = page.length > 0 ? (page[page.length - 1]?.revision ?? decoded.rev) : decoded.rev;
+    return {
+      mode: "delta",
+      changes,
+      cursor: encodeCursor({ v: 1, rev: nextRev, mode: "delta" }),
+      has_more: hasMore,
+    };
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore checkpoint errors on in-memory DBs
+    }
+    this.db.close();
+  }
+}

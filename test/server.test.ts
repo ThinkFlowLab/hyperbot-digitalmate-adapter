@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import WebSocket from "ws";
 import { loadConfig } from "../src/config.js";
 import { createAdapterServer } from "../src/server.js";
@@ -80,9 +83,11 @@ test("Two-stage server transitions /health/ingress (200) -> WS activation -> /he
   const hbPort = (mockHyperbot.address() as { port: number }).port;
   const cfgPort = (mockConfig.address() as { port: number }).port;
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-srv-test-"));
   const config = loadConfig({
     HOST: "127.0.0.1",
     PORT: "0",
+    DIGITALMATE_WORKSPACE: tmpDir,
     DIGITALMATE_CLIENT_AUTH: "gateway",
     DIGITALMATE_SECRET_STORE: "privacy",
     DIGITALMATE_MODEL_CONFIG_NAME: "MODEL_CFG",
@@ -146,6 +151,7 @@ test("Two-stage server transitions /health/ingress (200) -> WS activation -> /he
       new Promise<void>((resolve) => mockHyperbot.close(() => resolve())),
       new Promise<void>((resolve) => mockConfig.close(() => resolve())),
     ]);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -160,9 +166,11 @@ test("Static local dev mode activates on startup without config center", async (
   await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
   const hbPort = (mockHyperbot.address() as { port: number }).port;
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-srv-static-"));
   const config = loadConfig({
     HOST: "127.0.0.1",
     PORT: "0",
+    DIGITALMATE_WORKSPACE: tmpDir,
     API_BASE: "http://127.0.0.1:4000/v1",
     API_KEY: "sk-dev",
     HYPERBOT_API_URL: `http://127.0.0.1:${hbPort}`,
@@ -183,5 +191,6 @@ test("Static local dev mode activates on startup without config center", async (
   } finally {
     await running.close();
     await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

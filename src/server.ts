@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { AdapterConfig } from "./config.js";
@@ -8,6 +9,8 @@ import {
   ActivationTransientError,
 } from "./activation.js";
 import { HyperbotUpstream } from "./hyperbot-process.js";
+import { AdapterStore } from "./store/sqlite-store.js";
+import { Hmc1Gateway } from "./hmc1/transport.js";
 
 const WS_PATHS = new Set(["/digitalmate/ws", "/mobile/v1/ws"]);
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024; // 1 MiB
@@ -16,6 +19,8 @@ export interface AdapterServerOptions {
   config: AdapterConfig;
   upstream?: HyperbotUpstream;
   activation?: ActivationManager;
+  store?: AdapterStore;
+  gateway?: Hmc1Gateway;
   onWebSocketConnection?: (ws: WebSocket, req: IncomingMessage, ctx: { accountId: string }) => void;
 }
 
@@ -24,6 +29,8 @@ export interface RunningAdapterServer {
   wss: WebSocketServer;
   upstream: HyperbotUpstream;
   activation: ActivationManager;
+  store: AdapterStore;
+  gateway: Hmc1Gateway;
   port: number;
   host: string;
   close: () => Promise<void>;
@@ -64,6 +71,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
   wss: WebSocketServer;
   upstream: HyperbotUpstream;
   activation: ActivationManager;
+  store: AdapterStore;
+  gateway: Hmc1Gateway;
   start: () => Promise<RunningAdapterServer>;
 } {
   const { config } = options;
@@ -84,6 +93,16 @@ export function createAdapterServer(options: AdapterServerOptions): {
       config,
       upstream,
     });
+
+  const store =
+    options.store ??
+    new AdapterStore(
+      config.adapterStateDir === ":memory:"
+        ? ":memory:"
+        : path.join(config.adapterStateDir, "adapter.sqlite"),
+    );
+
+  const gateway = options.gateway ?? new Hmc1Gateway({ store });
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -152,6 +171,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       .then((ctx) => {
         wss.handleUpgrade(req, socket, head, (ws) => {
           wss.emit("connection", ws, req);
+          gateway.attachSocket(ws, ctx.accountId);
           options.onWebSocketConnection?.(ws, req, ctx);
         });
       })
@@ -184,11 +204,10 @@ export function createAdapterServer(options: AdapterServerOptions): {
 
     const close = async (): Promise<void> => {
       activation.close();
-      for (const client of wss.clients) {
-        client.close(1012, "service_restart");
-      }
+      gateway.closeAll(1012, "service_restart");
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      store.close();
       await upstream.stop();
     };
 
@@ -197,11 +216,13 @@ export function createAdapterServer(options: AdapterServerOptions): {
       wss,
       upstream,
       activation,
+      store,
+      gateway,
       port: actualPort,
       host: config.host,
       close,
     };
   };
 
-  return { server, wss, upstream, activation, start };
+  return { server, wss, upstream, activation, store, gateway, start };
 }
