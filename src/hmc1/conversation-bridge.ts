@@ -1,0 +1,751 @@
+import crypto from "node:crypto";
+import type { HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
+import type { Hmc1Gateway, Hmc1Session } from "./transport.js";
+import type { Context, Failure, Message, Receipt, Reply, Task } from "./types.js";
+import {
+  assertNoUnknownKeys,
+  Hmc1ProtocolError,
+  isLowercaseUuidV4,
+  isValidId,
+} from "./validation.js";
+
+interface RequestRecord {
+  send_operation_id: string;
+  account_id: string;
+  bee_id?: string;
+  source_message_id: string;
+  reply_message_id: string;
+  task_id: string;
+  run_id: string;
+  attempt: number;
+  status: "pending" | "completed" | "failed";
+  error_code?: string;
+}
+
+const MESSAGE_SEND_KEYS = new Set([
+  "operation_id",
+  "text",
+  "files",
+  "reply_to",
+  "bee_id",
+  "delivery",
+  "suggestion",
+  "profiling",
+]);
+const MESSAGE_LIST_KEYS = new Set(["bee_id", "before", "limit"]);
+const REQUEST_GET_KEYS = new Set(["send_operation_id"]);
+const REPLY_GET_KEYS = new Set(["send_operation_id"]);
+const REPLY_STOP_KEYS = new Set(["operation_id", "send_operation_id"]);
+const CONTEXT_RESET_KEYS = new Set(["operation_id", "bee_id", "expected_generation"]);
+const HISTORY_CLEAR_KEYS = new Set(["operation_id", "bee_id", "through", "expected_generation"]);
+const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
+
+export class ConversationBridge {
+  private readonly gateway: Hmc1Gateway;
+  private readonly hyperbot: HyperbotClient;
+  private readonly conversations = new Map<string, string>(); // accountId:target -> conversationId
+  private readonly requests = new Map<string, RequestRecord>(); // accountId:sendOpId -> record
+  private readonly activeStreams = new Map<string, AbortController>(); // runId -> controller
+
+  constructor(gateway: Hmc1Gateway, hyperbot: HyperbotClient) {
+    this.gateway = gateway;
+    this.hyperbot = hyperbot;
+
+    gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
+    gateway.registerMethod("message.list", (p, s) => this.handleMessageList(p, s));
+    gateway.registerMethod("request.get", (p, s) => this.handleRequestGet(p, s));
+    gateway.registerMethod("reply.get", (p, s) => this.handleReplyGet(p, s));
+    gateway.registerMethod("reply.stop", (p, s) => this.handleReplyStop(p, s));
+    gateway.registerMethod("task.control", (p, s) => this.handleTaskControl(p, s));
+    gateway.registerMethod("context.reset", (p, s) => this.handleContextReset(p, s));
+    gateway.registerMethod("history.clear", (p, s) => this.handleHistoryClear(p, s));
+    gateway.registerMethod("task.clear", (p, s) => this.handleTaskClear(p, s));
+  }
+
+  private targetKey(accountId: string, beeId?: string): string {
+    return `${accountId}:${beeId ?? "home"}`;
+  }
+
+  private contextIdFor(beeId?: string): string {
+    return beeId ? `bee:${beeId}` : "home";
+  }
+
+  private ensureContext(accountId: string, beeId?: string): Context {
+    const contextId = this.contextIdFor(beeId);
+    const existing = this.gateway.store.getObject<Context>(accountId, "context", contextId);
+    if (existing && !existing.deleted) {
+      return existing.value;
+    }
+    const ctx: Context = {
+      ...(beeId ? { bee_id: beeId } : {}),
+      context_id: contextId,
+      generation: 1,
+      phase: "ready",
+    };
+    this.gateway.store.upsertObject(accountId, "context", contextId, ctx);
+    return ctx;
+  }
+
+  private async ensureConversation(accountId: string, beeId?: string): Promise<string> {
+    const key = this.targetKey(accountId, beeId);
+    const existing = this.conversations.get(key);
+    if (existing) return existing;
+    const created = await this.hyperbot.createConversation(beeId ?? this.hyperbot.defaultBotId);
+    this.conversations.set(key, created.id);
+    return created.id;
+  }
+
+  private async handleMessageSend(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
+    assertNoUnknownKeys(params, MESSAGE_SEND_KEYS, "message.send");
+    if (!isLowercaseUuidV4(params.operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
+    }
+    const text = params.text;
+    if (text !== undefined && typeof text !== "string") {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "text must be a string");
+    }
+    const files = params.files;
+    if (files !== undefined && !Array.isArray(files)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "files must be an array");
+    }
+    if ((!text || text.trim() === "") && (!files || files.length === 0)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "message.send requires non-empty text or files");
+    }
+    if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "bee_id must be a valid ID");
+    }
+    if (params.reply_to !== undefined && !isValidId(params.reply_to)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "reply_to must be a valid ID");
+    }
+    if (params.delivery !== undefined && params.delivery !== "normal" && params.delivery !== "queue") {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "delivery must be 'normal' or 'queue'");
+    }
+
+    const opId = params.operation_id;
+    const beeId = params.bee_id as string | undefined;
+    const replyTo = params.reply_to as string | undefined;
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "message.send", params);
+    if (begin.kind === "conflict") {
+      throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} already used with different method or content`);
+    }
+    if (begin.kind === "replay") {
+      return begin.receipt;
+    }
+
+    try {
+      const conversationId = await this.ensureConversation(session.accountId, beeId);
+      const dispatched = await this.hyperbot.sendMessage(conversationId, {
+        text: text ?? "",
+        replyToMessageId: replyTo,
+        idempotencyKey: opId,
+      });
+
+      const userMessageId = dispatched.message?.id || `msg-u-${crypto.randomUUID().slice(0, 8)}`;
+      const run = dispatched.runs?.[0];
+      if (!run?.id) {
+        throw new Error("Hyperbot dispatch response did not include a run");
+      }
+
+      const replyMessageId = `msg-a-${run.id}`;
+      const taskId = `task-${run.id}`;
+      const nowIso = new Date().toISOString();
+
+      const userMsg: Message = {
+        ...(beeId ? { bee_id: beeId } : {}),
+        message_id: userMessageId,
+        author: "user",
+        text: text ?? "",
+        files: [],
+        created_at: dispatched.message?.createdAt ?? nowIso,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+        operation_id: opId,
+      };
+      this.gateway.store.upsertObject(session.accountId, "message", userMessageId, userMsg);
+
+      const initialReply: Reply = {
+        send_operation_id: opId,
+        source_message_id: userMessageId,
+        message_id: replyMessageId,
+        status: "waiting",
+      };
+      this.gateway.store.upsertObject(session.accountId, "reply", opId, initialReply);
+
+      const taskObj: Task = {
+        task_id: taskId,
+        bee_id: beeId ?? this.hyperbot.defaultBotId,
+        title: (text ?? "").slice(0, 80) || "Task",
+        run_id: run.id,
+        source_message_id: userMessageId,
+        status: run.state === "queued" ? "queued" : "running",
+        available_actions: ["steer", "stop"],
+        files: [],
+      };
+      this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
+
+      const ctx = this.ensureContext(session.accountId, beeId);
+      this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
+        ...ctx,
+        phase: "busy",
+      });
+
+      const reqRecord: RequestRecord = {
+        send_operation_id: opId,
+        account_id: session.accountId,
+        bee_id: beeId,
+        source_message_id: userMessageId,
+        reply_message_id: replyMessageId,
+        task_id: taskId,
+        run_id: run.id,
+        attempt: run.attempt ?? 1,
+        status: "pending",
+      };
+      this.requests.set(`${session.accountId}:${opId}`, reqRecord);
+
+      const receipt: Receipt = {
+        operation_id: opId,
+        method: "message.send",
+        status: "accepted",
+        effect: { kind: "message", message_id: userMessageId },
+      };
+      this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+      this.gateway.emitStateChanged(session.accountId);
+
+      this.startRunStream(reqRecord);
+      return receipt;
+    } catch (err) {
+      const fault =
+        err instanceof Hmc1ProtocolError
+          ? err.fault
+          : {
+              code: "UNAVAILABLE" as const,
+              message: err instanceof Error ? err.message : "Failed to dispatch message",
+              trace_id: crypto.randomUUID(),
+            };
+      const rejected: Receipt = {
+        operation_id: opId,
+        method: "message.send",
+        status: "rejected",
+        error: fault,
+      };
+      this.gateway.store.saveOperationReceipt(session.accountId, rejected);
+      return rejected;
+    }
+  }
+
+  private startRunStream(record: RequestRecord): void {
+    const controller = new AbortController();
+    this.activeStreams.set(record.run_id, controller);
+
+    let draftText = "";
+    let seq = 0;
+    let finalized = false;
+
+    const finalize = (outcome: "completed" | "failed" | "cancelled", errorMsg?: string, finalOutput?: string): void => {
+      if (finalized) return;
+      finalized = true;
+      this.activeStreams.delete(record.run_id);
+
+      const resolvedText = finalOutput !== undefined ? finalOutput : draftText;
+      const nowIso = new Date().toISOString();
+
+      if (outcome === "completed" || resolvedText.length > 0) {
+        const assistantMsg: Message = {
+          ...(record.bee_id ? { bee_id: record.bee_id } : {}),
+          message_id: record.reply_message_id,
+          author: record.bee_id ? "bee" : "beebou",
+          ...(record.bee_id ? { author_bee_id: record.bee_id } : {}),
+          text: resolvedText,
+          files: [],
+          created_at: nowIso,
+          reply_to: record.source_message_id,
+          task_id: record.task_id,
+        };
+        this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
+      }
+
+      if (outcome === "failed") {
+        const failure: Failure = {
+          category: "service",
+          message: errorMsg ?? "Run failed",
+          trace_id: crypto.randomUUID(),
+          retryable: true,
+        };
+        const failedReply: Reply = {
+          send_operation_id: record.send_operation_id,
+          source_message_id: record.source_message_id,
+          message_id: resolvedText.length > 0 ? record.reply_message_id : undefined,
+          status: "failed",
+          failure,
+        };
+        this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, failedReply);
+        record.status = "failed";
+        record.error_code = "UNAVAILABLE";
+      } else {
+        const doneReply: Reply = {
+          send_operation_id: record.send_operation_id,
+          source_message_id: record.source_message_id,
+          ...(outcome === "completed" || resolvedText.length > 0 ? { message_id: record.reply_message_id } : {}),
+          status: outcome === "completed" ? "completed" : "stopped",
+        };
+        this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, doneReply);
+        record.status = outcome === "completed" ? "completed" : "failed";
+      }
+
+      const existingTask = this.gateway.store.getObject<Task>(record.account_id, "task", record.task_id);
+      if (existingTask && !existingTask.deleted) {
+        const updatedTask: Task = {
+          ...existingTask.value,
+          status: outcome === "completed" ? "succeeded" : outcome === "cancelled" ? "stopped" : "failed",
+          available_actions: [],
+          ...(outcome === "failed" ? { failure: errorMsg ?? "Run failed" } : {}),
+        };
+        this.gateway.store.upsertObject(record.account_id, "task", record.task_id, updatedTask);
+      }
+
+      const ctx = this.ensureContext(record.account_id, record.bee_id);
+      this.gateway.store.upsertObject(record.account_id, "context", ctx.context_id, {
+        ...ctx,
+        phase: "ready",
+      });
+
+      this.gateway.emitStateChanged(record.account_id);
+
+      // Emit reply.terminal ONLY after terminal state is persisted, and ONLY to sessions with reply_terminal feature
+      this.gateway.emitEvent(
+        record.account_id,
+        "reply.terminal",
+        {
+          send_operation_id: record.send_operation_id,
+          outcome_kind: outcome,
+          ...(outcome === "completed" || resolvedText.length > 0
+            ? { message_id: record.reply_message_id }
+            : {}),
+        },
+        (s) => s.negotiatedFeatures.has("reply_terminal"),
+      );
+    };
+
+    const handleEvent = (ev: HyperbotRunEvent): void => {
+      if (finalized) return;
+
+      if (ev.type === "run.output_changed" && ev.change) {
+        const ch = ev.change as { delta: string | null; replace?: true };
+        if (ch.delta === null) {
+          draftText = "";
+        } else if (ch.replace) {
+          draftText = ch.delta;
+        } else {
+          draftText += ch.delta;
+        }
+        seq++;
+
+        const streamingReply: Reply = {
+          send_operation_id: record.send_operation_id,
+          source_message_id: record.source_message_id,
+          message_id: record.reply_message_id,
+          status: "streaming",
+        };
+        this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, streamingReply);
+
+        this.gateway.emitEvent(record.account_id, "message.delta", {
+          ...(record.bee_id ? { bee_id: record.bee_id } : {}),
+          message_id: record.reply_message_id,
+          send_operation_id: record.send_operation_id,
+          seq,
+          text: draftText,
+        });
+        return;
+      }
+
+      if (ev.type === "run.state_changed") {
+        const state = String(ev.state);
+        if (typeof ev.attempt === "number") {
+          record.attempt = ev.attempt;
+        }
+        if (state === "completed") {
+          finalize("completed");
+        } else if (state === "failed") {
+          finalize("failed", typeof ev.error === "string" ? ev.error : undefined);
+        } else if (state === "cancelled") {
+          finalize("cancelled");
+        }
+      }
+    };
+
+    const handleReconcile = (run: HyperbotRun): void => {
+      if (finalized) return;
+      if (run.attempt !== undefined) record.attempt = run.attempt;
+      if (run.state === "completed") {
+        finalize("completed", undefined, run.output ?? draftText);
+      } else if (run.state === "failed") {
+        finalize("failed", run.error);
+      } else if (run.state === "cancelled") {
+        finalize("cancelled");
+      }
+    };
+
+    void this.hyperbot
+      .streamRunEvents(record.run_id, {
+        signal: controller.signal,
+        onEvent: handleEvent,
+        onReconcileRun: handleReconcile,
+      })
+      .catch(() => {
+        if (!finalized && !controller.signal.aborted) {
+          finalize("failed", "Lost connection to Hyperbot event stream");
+        }
+      });
+  }
+
+  private handleMessageList(params: Record<string, unknown>, session: Hmc1Session) {
+    assertNoUnknownKeys(params, MESSAGE_LIST_KEYS, "message.list");
+    if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "bee_id must be a valid ID");
+    }
+    if (params.before !== undefined && !isValidId(params.before)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "before must be a valid ID");
+    }
+    let limit = 30;
+    if (params.limit !== undefined) {
+      if (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > 100) {
+        throw new Hmc1ProtocolError("INVALID_ARGUMENT", "limit must be an integer between 1 and 100");
+      }
+      limit = params.limit;
+    }
+
+    const beeId = params.bee_id as string | undefined;
+    const all = this.gateway.store
+      .listObjects<Message>(session.accountId, "message")
+      .map((r) => r.value)
+      .filter((m) => (beeId === undefined ? m.bee_id === undefined : m.bee_id === beeId));
+
+    let endIdx = all.length;
+    if (params.before) {
+      const idx = all.findIndex((m) => m.message_id === params.before);
+      if (idx === -1) {
+        return { messages: [], next_before: null };
+      }
+      endIdx = idx;
+    }
+
+    const startIdx = Math.max(0, endIdx - limit);
+    const page = all.slice(startIdx, endIdx);
+    const nextBefore = startIdx > 0 ? (page[0]?.message_id ?? null) : null;
+    return {
+      messages: page,
+      next_before: nextBefore,
+    };
+  }
+
+  private handleRequestGet(params: Record<string, unknown>, session: Hmc1Session) {
+    assertNoUnknownKeys(params, REQUEST_GET_KEYS, "request.get");
+    if (!isLowercaseUuidV4(params.send_operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "send_operation_id must be a lowercase UUID v4");
+    }
+    const sendOpId = params.send_operation_id;
+    const reply = this.gateway.store.getObject<Reply>(session.accountId, "reply", sendOpId);
+    const rec = this.requests.get(`${session.accountId}:${sendOpId}`);
+    if (!reply && !rec) {
+      throw new Hmc1ProtocolError("NOT_FOUND", `Request ${sendOpId} not found`);
+    }
+    const replyVal = reply?.value;
+    const status =
+      replyVal?.status === "completed"
+        ? "completed"
+        : replyVal?.status === "failed" || replyVal?.status === "stopped"
+          ? "failed"
+          : "pending";
+    const replyIds = replyVal?.message_id ? [replyVal.message_id] : [];
+    return {
+      send_operation_id: sendOpId,
+      status,
+      reply_ids: replyIds,
+      ...(rec?.error_code ? { error_code: rec.error_code } : {}),
+    };
+  }
+
+  private handleReplyGet(params: Record<string, unknown>, session: Hmc1Session) {
+    assertNoUnknownKeys(params, REPLY_GET_KEYS, "reply.get");
+    if (!isLowercaseUuidV4(params.send_operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "send_operation_id must be a lowercase UUID v4");
+    }
+    const reply = this.gateway.store.getObject<Reply>(session.accountId, "reply", params.send_operation_id);
+    if (!reply || reply.deleted) {
+      throw new Hmc1ProtocolError("NOT_FOUND", `Reply for ${params.send_operation_id} not found`);
+    }
+    return reply.value;
+  }
+
+  private async handleReplyStop(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
+    assertNoUnknownKeys(params, REPLY_STOP_KEYS, "reply.stop");
+    if (!isLowercaseUuidV4(params.operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
+    }
+    if (!isLowercaseUuidV4(params.send_operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "send_operation_id must be a lowercase UUID v4");
+    }
+    const opId = params.operation_id;
+    const sendOpId = params.send_operation_id;
+
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "reply.stop", params);
+    if (begin.kind === "conflict") {
+      throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
+    }
+    if (begin.kind === "replay") return begin.receipt;
+
+    const rec = this.requests.get(`${session.accountId}:${sendOpId}`);
+    if (!rec) {
+      throw new Hmc1ProtocolError("NOT_FOUND", `Active reply for ${sendOpId} not found`);
+    }
+
+    await this.hyperbot.cancelRun(rec.run_id, rec.attempt);
+
+    const receipt: Receipt = {
+      operation_id: opId,
+      method: "reply.stop",
+      status: "accepted",
+      effect: { kind: "reply", send_operation_id: sendOpId },
+    };
+    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    return receipt;
+  }
+
+  private async handleTaskControl(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
+    if (!isLowercaseUuidV4(params.operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
+    }
+    if (!isValidId(params.task_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "task_id must be a valid ID");
+    }
+    const action = params.action;
+    if (
+      action !== "steer" &&
+      action !== "preempt" &&
+      action !== "stop" &&
+      action !== "retry" &&
+      action !== "cancel_queue" &&
+      action !== "append_queue"
+    ) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", `Invalid task.control action: ${String(action)}`);
+    }
+
+    const opId = params.operation_id;
+    const taskId = params.task_id;
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "task.control", params);
+    if (begin.kind === "conflict") {
+      throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
+    }
+    if (begin.kind === "replay") return begin.receipt;
+
+    if (action === "preempt" || action === "retry" || action === "cancel_queue" || action === "append_queue") {
+      const fault = {
+        code: "UNSUPPORTED" as const,
+        message: `task.control action "${action}" is not supported by Hyperbot upstream`,
+        trace_id: crypto.randomUUID(),
+      };
+      this.gateway.store.saveOperationReceipt(session.accountId, {
+        operation_id: opId,
+        method: "task.control",
+        status: "rejected",
+        error: fault,
+      });
+      throw new Hmc1ProtocolError("UNSUPPORTED", fault.message, { trace_id: fault.trace_id });
+    }
+
+    const taskRow = this.gateway.store.getObject<Task>(session.accountId, "task", taskId);
+    if (!taskRow || taskRow.deleted) {
+      throw new Hmc1ProtocolError("NOT_FOUND", `Task ${taskId} not found`);
+    }
+
+    if (!isValidId(params.run_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "run_id is required for stop/steer");
+    }
+    const runId = params.run_id;
+
+    if (action === "stop") {
+      await this.hyperbot.cancelRun(runId);
+      const receipt: Receipt = {
+        operation_id: opId,
+        method: "task.control",
+        status: "accepted",
+        effect: { kind: "task", task_id: taskId },
+        progress: { phase: "stopping", original_run_id: runId },
+      };
+      this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+      return receipt;
+    }
+
+    // action === "steer"
+    if (typeof params.text !== "string" || params.text.trim() === "") {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "steer requires non-empty text");
+    }
+    const rec = [...this.requests.values()].find((r) => r.run_id === runId && r.account_id === session.accountId);
+    await this.hyperbot.steerRun(runId, {
+      text: params.text,
+      expectedAttempt: rec?.attempt ?? 1,
+      idempotencyKey: opId,
+    });
+    const receipt: Receipt = {
+      operation_id: opId,
+      method: "task.control",
+      status: "accepted",
+      effect: { kind: "task", task_id: taskId },
+      progress: { phase: "applied", original_run_id: runId },
+    };
+    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    return receipt;
+  }
+
+  private handleContextReset(params: Record<string, unknown>, session: Hmc1Session): Receipt {
+    assertNoUnknownKeys(params, CONTEXT_RESET_KEYS, "context.reset");
+    if (!isLowercaseUuidV4(params.operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
+    }
+    if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "bee_id must be a valid ID");
+    }
+    if (typeof params.expected_generation !== "number" || !Number.isInteger(params.expected_generation)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "expected_generation must be an integer");
+    }
+
+    const opId = params.operation_id;
+    const beeId = params.bee_id as string | undefined;
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "context.reset", params);
+    if (begin.kind === "conflict") throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
+    if (begin.kind === "replay") return begin.receipt;
+
+    const ctx = this.ensureContext(session.accountId, beeId);
+    if (ctx.generation !== params.expected_generation) {
+      throw new Hmc1ProtocolError("STALE_TARGET", `Expected generation ${params.expected_generation}, actual ${ctx.generation}`);
+    }
+
+    const nextGen = ctx.generation + 1;
+    this.conversations.delete(this.targetKey(session.accountId, beeId));
+    this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
+      ...ctx,
+      generation: nextGen,
+      phase: "ready",
+    });
+
+    const receipt: Receipt = {
+      operation_id: opId,
+      method: "context.reset",
+      status: "accepted",
+      effect: { kind: "context", generation: nextGen },
+    };
+    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    this.gateway.emitStateChanged(session.accountId);
+    return receipt;
+  }
+
+  private handleHistoryClear(params: Record<string, unknown>, session: Hmc1Session): Receipt {
+    assertNoUnknownKeys(params, HISTORY_CLEAR_KEYS, "history.clear");
+    if (!isLowercaseUuidV4(params.operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
+    }
+    if (!isValidId(params.through)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "through must be a valid message ID");
+    }
+    if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "bee_id must be a valid ID");
+    }
+    if (typeof params.expected_generation !== "number" || !Number.isInteger(params.expected_generation)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "expected_generation must be an integer");
+    }
+
+    const opId = params.operation_id;
+    const beeId = params.bee_id as string | undefined;
+    const through = params.through;
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "history.clear", params);
+    if (begin.kind === "conflict") throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
+    if (begin.kind === "replay") return begin.receipt;
+
+    const ctx = this.ensureContext(session.accountId, beeId);
+    if (ctx.generation !== params.expected_generation) {
+      throw new Hmc1ProtocolError("STALE_TARGET", `Expected generation ${params.expected_generation}, actual ${ctx.generation}`);
+    }
+
+    const msgs = this.gateway.store
+      .listObjects<Message>(session.accountId, "message")
+      .filter((r) => (beeId === undefined ? r.value.bee_id === undefined : r.value.bee_id === beeId));
+
+    const targetIdx = msgs.findIndex((m) => m.objectId === through);
+    if (targetIdx === -1) {
+      throw new Hmc1ProtocolError("NOT_FOUND", `Message ${through} not found`);
+    }
+
+    for (let i = 0; i <= targetIdx; i++) {
+      this.gateway.store.deleteObject(session.accountId, "message", msgs[i]!.objectId);
+    }
+
+    const nextGen = ctx.generation + 1;
+    this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
+      ...ctx,
+      generation: nextGen,
+    });
+
+    const receipt: Receipt = {
+      operation_id: opId,
+      method: "history.clear",
+      status: "accepted",
+      effect: { kind: "history", through, generation: nextGen },
+    };
+    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    this.gateway.emitStateChanged(session.accountId);
+    return receipt;
+  }
+
+  private handleTaskClear(params: Record<string, unknown>, session: Hmc1Session): Receipt {
+    assertNoUnknownKeys(params, TASK_CLEAR_KEYS, "task.clear");
+    if (!isLowercaseUuidV4(params.operation_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
+    }
+    if (!Array.isArray(params.task_ids) || params.task_ids.length < 1 || params.task_ids.length > 100) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "task_ids must be an array of 1..100 IDs");
+    }
+    for (const id of params.task_ids) {
+      if (!isValidId(id)) {
+        throw new Hmc1ProtocolError("INVALID_ARGUMENT", "each task_id must be a valid ID");
+      }
+    }
+
+    const opId = params.operation_id;
+    const taskIds = params.task_ids as string[];
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "task.clear", params);
+    if (begin.kind === "conflict") throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
+    if (begin.kind === "replay") return begin.receipt;
+
+    const clearedIds: string[] = [];
+    const skippedIds: string[] = [];
+    const terminalStatuses = new Set(["succeeded", "failed", "stopped"]);
+
+    for (const taskId of taskIds) {
+      const row = this.gateway.store.getObject<Task>(session.accountId, "task", taskId);
+      if (!row || row.deleted || !terminalStatuses.has(row.value.status)) {
+        skippedIds.push(taskId);
+      } else {
+        this.gateway.store.deleteObject(session.accountId, "task", taskId);
+        clearedIds.push(taskId);
+      }
+    }
+
+    const receipt: Receipt = {
+      operation_id: opId,
+      method: "task.clear",
+      status: "accepted",
+      effect: { kind: "cleared", cleared_ids: clearedIds, skipped_ids: skippedIds },
+    };
+    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    if (clearedIds.length > 0) {
+      this.gateway.emitStateChanged(session.accountId);
+    }
+    return receipt;
+  }
+
+  close(): void {
+    for (const controller of this.activeStreams.values()) {
+      controller.abort();
+    }
+    this.activeStreams.clear();
+  }
+}
