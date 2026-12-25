@@ -13,7 +13,8 @@
     "test:st": "node --test dist/test/st/*.test.js",
     "test:e2e": "node --test dist/test/e2e/*.test.js",
     "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js dist/test/ut/*.test.js dist/test/st/*.test.js dist/test/e2e/*.test.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "benchmark:cold-start": "node scripts/benchmark-cold-start.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"
