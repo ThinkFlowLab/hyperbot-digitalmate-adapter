@@ -185,7 +185,7 @@ test("ActivationManager activates once, maps Hyperbot env, and renews before TTL
   const token2 = "dm-privacy-v1.ccc.ddd";
 
   const mockHyperbot = http.createServer((req, res) => {
-    if (req.url === "/v1/health/ready") {
+    if (req.url === "/health/ready") {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok" }));
       return;
     }

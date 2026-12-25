@@ -38,7 +38,7 @@ test("[ST] interaction.answer enforces expected_revision (STALE_TARGET), operati
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
-    if (req.url === "/v1/health/ready") {
+    if (req.url === "/health/ready") {
       res.writeHead(200).end(JSON.stringify({ status: "ready" }));
       return;
     }

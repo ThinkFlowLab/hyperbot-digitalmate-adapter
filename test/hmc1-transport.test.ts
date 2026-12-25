@@ -50,7 +50,7 @@ test("parseJsonNoDuplicateKeys rejects duplicate object keys at any nesting leve
 test("HM-C1 WebSocket framing, close codes (1002, 1009, 4401), session.open, state.sync, operation.get, and state.changed", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-hmc1-test-"));
   const mockHyperbot = http.createServer((req, res) => {
-    if (req.url === "/v1/health/ready") {
+    if (req.url === "/health/ready") {
       res.writeHead(200).end(JSON.stringify({ ok: true }));
       return;
     }

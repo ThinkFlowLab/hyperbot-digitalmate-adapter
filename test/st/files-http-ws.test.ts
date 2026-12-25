@@ -47,7 +47,7 @@ function makeRpc(ws: WebSocket) {
 test("[ST] HTTP /mobile/v1/files upload, Idempotency-Key replay/CONFLICT, GET, PUT If-Match 200/412, and WS chunked transfer rules", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-st-files-"));
   const mockHyperbot = http.createServer((req, res) => {
-    res.writeHead(req.url === "/v1/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
+    res.writeHead(req.url === "/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
   });
   await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
   const hbPort = (mockHyperbot.address() as { port: number }).port;

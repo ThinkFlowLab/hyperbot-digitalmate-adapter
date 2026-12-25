@@ -109,7 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
   const hyperbotApiUrl = (env.HYPERBOT_API_URL?.trim() || "http://127.0.0.1:8701").replace(/\/+$/, "");
   const hyperbotApiToken = env.HYPERBOT_API_TOKEN?.trim() || undefined;
   const hyperbotDefaultBotId = env.HYPERBOT_DEFAULT_BOT_ID?.trim() || "default";
-  const hyperbotHealthPath = env.HYPERBOT_HEALTH_PATH?.trim() || "/v1/health/ready";
+  const hyperbotHealthPath = env.HYPERBOT_HEALTH_PATH?.trim() || "/health/ready";
   const hyperbotStartCommand = env.HYPERBOT_START_COMMAND?.trim() || undefined;
 
   const renewLeadSeconds = parsePositiveInt(env.DIGITALMATE_RENEW_LEAD_SECONDS, 45, "DIGITALMATE_RENEW_LEAD_SECONDS");

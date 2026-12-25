@@ -51,7 +51,7 @@ function rpc(ws, id, method, params) {
 }
 
 const mockHyperbot = http.createServer((req, res) => {
-  res.writeHead(req.url === "/v1/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
+  res.writeHead(req.url === "/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
 });
 await new Promise((r) => mockHyperbot.listen(0, "127.0.0.1", () => r()));
 const hbPort = mockHyperbot.address().port;

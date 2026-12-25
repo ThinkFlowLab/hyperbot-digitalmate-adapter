@@ -78,7 +78,7 @@ test("[E2E] SQLite WAL durability, concurrent writes, SIGTERM checkpoint, PRAGMA
     const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    if (url.pathname === "/v1/health/ready") {
+    if (url.pathname === "/health/ready") {
       res.writeHead(200).end(JSON.stringify({ status: "ready" }));
       return;
     }

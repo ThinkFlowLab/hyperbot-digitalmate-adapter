@@ -102,7 +102,7 @@ test("End-to-end HM-C1 messaging, Last-Event-ID SSE resume, message.delta full d
     const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    if (url.pathname === "/v1/health/ready") {
+    if (url.pathname === "/health/ready") {
       res.writeHead(200).end(JSON.stringify({ status: "ready" }));
       return;
     }
@@ -273,7 +273,7 @@ test("reply.stop, task.control (steer, stop, UNSUPPORTED), context.reset, histor
     const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    if (url.pathname === "/v1/health/ready") {
+    if (url.pathname === "/health/ready") {
       res.writeHead(200).end(JSON.stringify({ status: "ready" }));
       return;
     }

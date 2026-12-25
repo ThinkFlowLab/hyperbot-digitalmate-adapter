@@ -31,7 +31,7 @@ test("Two-stage server transitions /health/ingress (200) -> WS activation -> /he
   const validToken = "dm-privacy-v1.user1.sig1";
 
   const mockHyperbot = http.createServer((req, res) => {
-    if (req.url === "/v1/health/ready") {
+    if (req.url === "/health/ready") {
       res.writeHead(hyperbotHealthy ? 200 : 503).end(JSON.stringify({ ok: hyperbotHealthy }));
       return;
     }
@@ -157,7 +157,7 @@ test("Two-stage server transitions /health/ingress (200) -> WS activation -> /he
 
 test("Static local dev mode activates on startup without config center", async () => {
   const mockHyperbot = http.createServer((req, res) => {
-    if (req.url === "/v1/health/ready") {
+    if (req.url === "/health/ready") {
       res.writeHead(200).end(JSON.stringify({ status: "ok" }));
       return;
     }
