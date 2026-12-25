@@ -430,3 +430,122 @@ test("reply.stop, task.control (steer, stop, UNSUPPORTED), context.reset, histor
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Real Hyperbot SSE: delta: null preview-clear + state 'succeeded' and 'interrupted' finalize cleanly without blanking text (#26)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-bridge-succeeded-"));
+  let runCounter = 0;
+
+  const mockHyperbot = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let raw = "";
+    for await (const chunk of req) raw += chunk.toString("utf8");
+    const body = raw ? JSON.parse(raw) : {};
+
+    if (req.method === "GET" && url.pathname === "/health/ready") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ready" }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations") {
+      res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ id: "conv-s1", botId: body.botId }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations/conv-s1/messages") {
+      runCounter++;
+      const runId = `run-s-${runCounter}`;
+      res.writeHead(201, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          message: { id: `u-msg-${runCounter}`, conversationId: "conv-s1", text: body.input },
+          runs: [{ id: runId, conversationId: "conv-s1", state: "queued", attempt: 0 }],
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-s-1/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(": connected\n\n");
+      res.write(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "run-s-1", type: "run.state_changed", state: "queued" })}\n\n`);
+      res.write(`id: 2\ndata: ${JSON.stringify({ id: 2, runId: "run-s-1", type: "run.state_changed", state: "running" })}\n\n`);
+      res.write(`id: 3\ndata: ${JSON.stringify({ id: 3, runId: "run-s-1", type: "run.output_changed", change: { revision: 1, delta: "17" } })}\n\n`);
+      res.write(`id: 4\ndata: ${JSON.stringify({ id: 4, runId: "run-s-1", type: "run.output_changed", change: { revision: 2, delta: " × 23 = 391." } })}\n\n`);
+      res.write(`id: 5\ndata: ${JSON.stringify({ id: 5, runId: "run-s-1", type: "run.output_changed", change: { revision: 3, delta: null } })}\n\n`);
+      res.write(`id: 6\ndata: ${JSON.stringify({ id: 6, runId: "run-s-1", type: "run.state_changed", state: "succeeded" })}\n\n`);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-s-2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(": connected\n\n");
+      res.write(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "run-s-2", type: "run.state_changed", state: "running" })}\n\n`);
+      res.write(`id: 2\ndata: ${JSON.stringify({ id: 2, runId: "run-s-2", type: "run.output_changed", change: { revision: 1, delta: "Partial..." } })}\n\n`);
+      res.write(`id: 3\ndata: ${JSON.stringify({ id: 3, runId: "run-s-2", type: "run.state_changed", state: "interrupted" })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
+  const hbPort = (mockHyperbot.address() as { port: number }).port;
+
+  const config = loadConfig({
+    HOST: "127.0.0.1",
+    PORT: "0",
+    DIGITALMATE_WORKSPACE: tmpDir,
+    HYPERBOT_API_URL: `http://127.0.0.1:${hbPort}`,
+    API_BASE: "https://example.invalid/v1",
+    API_KEY: "test-key",
+    HYPERBOT_MODEL: "test-model",
+  });
+
+  const adapter = createAdapterServer(config);
+  const { port } = await adapter.start();
+
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/mobile/v1/ws`);
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
+  });
+  const col = createWsCollector(ws);
+
+  await col.rpc("session.open", { client_features: ["reply_terminal"] });
+
+  // 1. Test delta: null + state: "succeeded"
+  const op1 = crypto.randomUUID();
+  const term1P = col.waitForEvent("reply.terminal", (d) => d.send_operation_id === op1);
+  await col.rpc("message.send", { operation_id: op1, text: "What is 17 * 23?" });
+  const term1Frame = await term1P;
+  const term1 = term1Frame.data as { send_operation_id: string; outcome_kind: string; message_id: string };
+  assert.equal(term1.outcome_kind, "completed");
+
+  const deltas1 = col.frames
+    .filter((f) => f.type === "event" && f.event === "message.delta" && (f.data as Record<string, unknown>).send_operation_id === op1)
+    .map((f) => (f.data as { text: string }).text);
+  assert.deepEqual(deltas1, ["17", "17 × 23 = 391."]);
+
+  const reply1Res = await col.rpc("reply.get", { send_operation_id: op1 });
+  const reply1 = reply1Res.result as { status: string; message_id: string };
+  assert.equal(reply1.status, "completed");
+
+  const list1Res = await col.rpc("message.list", {});
+  const list1 = list1Res.result as { messages: Array<{ message_id: string; text: string }> };
+  const assistant1 = list1.messages.find((m) => m.message_id === reply1.message_id);
+  assert.ok(assistant1);
+  assert.equal(assistant1.text, "17 × 23 = 391.");
+
+  // 2. Test state: "interrupted" maps to cancelled/stopped
+  const op2 = crypto.randomUUID();
+  const term2P = col.waitForEvent("reply.terminal", (d) => d.send_operation_id === op2);
+  await col.rpc("message.send", { operation_id: op2, text: "Interrupt me" });
+  const term2Frame = await term2P;
+  const term2 = term2Frame.data as { send_operation_id: string; outcome_kind: string };
+  assert.equal(term2.outcome_kind, "cancelled");
+
+  const reply2Res = await col.rpc("reply.get", { send_operation_id: op2 });
+  const reply2 = reply2Res.result as { status: string };
+  assert.equal(reply2.status, "stopped");
+
+  ws.close();
+  await adapter.close();
+  await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

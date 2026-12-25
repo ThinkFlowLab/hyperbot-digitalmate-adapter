@@ -252,6 +252,8 @@ export class ConversationBridge {
     this.activeStreams.set(record.run_id, controller);
 
     let draftText = "";
+    let lastNonEmptyDraftText = "";
+    let previewCleared = false;
     let seq = 0;
     let finalized = false;
 
@@ -260,7 +262,7 @@ export class ConversationBridge {
       finalized = true;
       this.activeStreams.delete(record.run_id);
 
-      const resolvedText = finalOutput !== undefined ? finalOutput : draftText;
+      const resolvedText = finalOutput !== undefined ? finalOutput : (draftText || lastNonEmptyDraftText);
       const nowIso = new Date().toISOString();
 
       if (outcome === "completed" || resolvedText.length > 0) {
@@ -353,11 +355,19 @@ export class ConversationBridge {
       if (ev.type === "run.output_changed" && ev.change) {
         const ch = ev.change as { delta: string | null; replace?: true };
         if (ch.delta === null) {
-          draftText = "";
-        } else if (ch.replace) {
+          // Real Hyperbot emits delta: null to clear outputPreview (including right before state: "succeeded").
+          // Do not blank the client UI with an empty message.delta or wipe lastNonEmptyDraftText.
+          previewCleared = true;
+          return;
+        }
+        if (ch.replace || previewCleared) {
           draftText = ch.delta;
+          previewCleared = false;
         } else {
           draftText += ch.delta;
+        }
+        if (draftText.length > 0) {
+          lastNonEmptyDraftText = draftText;
         }
         seq++;
 
@@ -398,11 +408,18 @@ export class ConversationBridge {
         if (typeof ev.attempt === "number") {
           record.attempt = ev.attempt;
         }
-        if (state === "completed") {
-          finalize("completed");
+        if (state === "succeeded" || state === "completed") {
+          if (!draftText && !lastNonEmptyDraftText) {
+            void this.hyperbot
+              .getRun(record.run_id)
+              .then((run) => finalize("completed", undefined, run.output ?? ""))
+              .catch(() => finalize("completed"));
+          } else {
+            finalize("completed");
+          }
         } else if (state === "failed") {
           finalize("failed", typeof ev.error === "string" ? ev.error : undefined);
-        } else if (state === "cancelled") {
+        } else if (state === "cancelled" || state === "interrupted") {
           finalize("cancelled");
         }
       }
@@ -411,11 +428,11 @@ export class ConversationBridge {
     const handleReconcile = (run: HyperbotRun): void => {
       if (finalized) return;
       if (run.attempt !== undefined) record.attempt = run.attempt;
-      if (run.state === "completed") {
-        finalize("completed", undefined, run.output ?? draftText);
+      if (run.state === "succeeded" || run.state === "completed") {
+        finalize("completed", undefined, run.output ?? (draftText || lastNonEmptyDraftText));
       } else if (run.state === "failed") {
         finalize("failed", run.error);
-      } else if (run.state === "cancelled") {
+      } else if (run.state === "cancelled" || run.state === "interrupted") {
         finalize("cancelled");
       }
     };
