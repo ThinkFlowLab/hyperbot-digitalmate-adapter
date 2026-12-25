@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import type { HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
+import type { HyperbotActionRequest, HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
+import type { InteractionBridge } from "./interaction-bridge.js";
 import type { Hmc1Gateway, Hmc1Session } from "./transport.js";
 import type { Context, Failure, Message, Receipt, Reply, Task } from "./types.js";
 import {
@@ -43,9 +44,14 @@ const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
 export class ConversationBridge {
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
+  private interactionBridge?: InteractionBridge;
   private readonly conversations = new Map<string, string>(); // accountId:target -> conversationId
   private readonly requests = new Map<string, RequestRecord>(); // accountId:sendOpId -> record
   private readonly activeStreams = new Map<string, AbortController>(); // runId -> controller
+
+  setInteractionBridge(bridge: InteractionBridge): void {
+    this.interactionBridge = bridge;
+  }
 
   constructor(gateway: Hmc1Gateway, hyperbot: HyperbotClient) {
     this.gateway = gateway;
@@ -357,7 +363,21 @@ export class ConversationBridge {
         return;
       }
 
+      if (ev.type === "action.created" || ev.type === "action.updated" || ev.type === "action.resolved") {
+        const action = (ev as unknown as { action?: HyperbotActionRequest }).action;
+        if (action && this.interactionBridge) {
+          this.interactionBridge.ingestAction(record.account_id, action, {
+            sourceMessageId: record.source_message_id,
+            beeId: record.bee_id,
+          });
+        }
+        return;
+      }
+
       if (ev.type === "run.state_changed") {
+        if (String(ev.state) === "waiting_user" && this.interactionBridge) {
+          void this.interactionBridge.syncInbox(record.account_id).catch(() => {});
+        }
         const state = String(ev.state);
         if (typeof ev.attempt === "number") {
           record.attempt = ev.attempt;
