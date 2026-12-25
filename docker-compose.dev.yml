@@ -1,0 +1,20 @@
+services:
+  adapter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18092:18092"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "18092"
+      DIGITALMATE_WORKSPACE: "/data/state"
+      API_BASE: "${API_BASE:-http://host.docker.internal:4000/v1}"
+      API_KEY: "${API_KEY:-local-dev-key}"
+      HYPERBOT_API_URL: "${HYPERBOT_API_URL:-http://host.docker.internal:8701}"
+      HYPERBOT_MODEL: "${HYPERBOT_MODEL:-gpt-4o-mini}"
+    volumes:
+      - adapter_dev_state:/data/state
+
+volumes:
+  adapter_dev_state:
