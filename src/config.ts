@@ -14,6 +14,10 @@ export interface AdapterConfig {
   modelConfigName: string | undefined;
   allowedModelHosts: string[];
   workspaceId: string | undefined;
+  pushOrigin: string | undefined;
+  allowInsecurePushLocalhost: boolean;
+  enabledConnectorProviders: Array<"feishu" | "google" | "microsoft">;
+  oauthCallbackUrl: string | undefined;
   renewLeadSeconds: number;
   requestTimeoutMs: number;
   staticModel: {
@@ -79,6 +83,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
   const workspaceId = env.DIGITALMATE_WORKSPACE_ID?.trim() || env.DIGITALMATE_ADX_WORKSPACE?.trim() || undefined;
 
   const allowedModelHosts = parseAllowedHosts(env.DIGITALMATE_ALLOWED_MODEL_HOSTS);
+  const pushOrigin = env.DIGITALMATE_PUSH_ORIGIN?.trim() || undefined;
+  const allowInsecurePushLocalhost = env.DIGITALMATE_ALLOW_INSECURE_PUSH_LOCALHOST?.trim() === "1";
+  const enabledConnectorProviders = (env.DIGITALMATE_ENABLED_CONNECTORS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s): s is "feishu" | "google" | "microsoft" => s === "feishu" || s === "google" || s === "microsoft");
+  const oauthCallbackUrl = env.DIGITALMATE_OAUTH_CALLBACK_URL?.trim() || undefined;
 
   const apiBase =
     env.DIGITALMATE_MODEL_API_BASE?.trim() ||
@@ -129,6 +140,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
     modelConfigName,
     allowedModelHosts,
     workspaceId,
+    pushOrigin,
+    allowInsecurePushLocalhost,
+    enabledConnectorProviders,
+    oauthCallbackUrl,
     renewLeadSeconds,
     requestTimeoutMs,
     staticModel: {
