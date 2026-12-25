@@ -114,3 +114,18 @@ test("AdapterStore supports snapshot + incremental delta state.sync with deletio
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("AdapterStore returns CURSOR_EXPIRED for opaque foreign state.sync cursors", () => {
+  const store = new AdapterStore(":memory:");
+  try {
+    assert.throws(
+      () => store.syncState("acc-1", "6UelDLFjG4XL87BLXLYy3mjDip7DVDGzPS-R3sItEFg", 50),
+      (err: unknown) => err instanceof Error && "fault" in err && (err as { fault: { code: string } }).fault.code === "CURSOR_EXPIRED",
+    );
+    const snap = store.syncState("acc-1", undefined, 50);
+    assert.equal(snap.mode, "snapshot");
+    assert.equal(snap.has_more, false);
+  } finally {
+    store.close();
+  }
+});

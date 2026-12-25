@@ -42,7 +42,7 @@ function decodeCursor(raw: string): DecodedCursor {
     }
     return parsed as DecodedCursor;
   } catch {
-    throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Malformed state.sync cursor");
+    throw new Hmc1ProtocolError("CURSOR_EXPIRED", "State sync cursor is expired or unrecognized");
   }
 }
 
