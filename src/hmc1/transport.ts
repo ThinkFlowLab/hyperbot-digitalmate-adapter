@@ -64,6 +64,9 @@ export class Hmc1Gateway {
       "request_status",
       "reply_terminal",
       "history_clear",
+      "files",
+      "file_transfer",
+      "file_edit",
     ];
 
     this.registerMethod("session.open", (params, session) => this.handleSessionOpen(params, session));
