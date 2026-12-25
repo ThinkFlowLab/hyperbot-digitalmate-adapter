@@ -67,6 +67,10 @@ export class Hmc1Gateway {
       "files",
       "file_transfer",
       "file_edit",
+      "harmony_push",
+      "connections",
+      "device",
+      "device.calendar.read",
     ];
 
     this.registerMethod("session.open", (params, session) => this.handleSessionOpen(params, session));

@@ -15,6 +15,9 @@ import { HyperbotClient } from "./hyperbot/client.js";
 import { ConversationBridge } from "./hmc1/conversation-bridge.js";
 import { FileService } from "./files/file-service.js";
 import { InteractionBridge } from "./hmc1/interaction-bridge.js";
+import { PushService } from "./push/push-service.js";
+import { ConnectorBridge } from "./connectors/connector-bridge.js";
+import { DeviceBridge } from "./hmc1/device-bridge.js";
 
 const WS_PATHS = new Set(["/digitalmate/ws", "/mobile/v1/ws"]);
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024; // 1 MiB
@@ -40,6 +43,9 @@ export interface RunningAdapterServer {
   bridge: ConversationBridge;
   fileService: FileService;
   interactionBridge: InteractionBridge;
+  pushService: PushService;
+  connectorBridge: ConnectorBridge;
+  deviceBridge: DeviceBridge;
   port: number;
   host: string;
   close: () => Promise<void>;
@@ -86,6 +92,9 @@ export function createAdapterServer(options: AdapterServerOptions): {
   bridge: ConversationBridge;
   fileService: FileService;
   interactionBridge: InteractionBridge;
+  pushService: PushService;
+  connectorBridge: ConnectorBridge;
+  deviceBridge: DeviceBridge;
   start: () => Promise<RunningAdapterServer>;
 } {
   const { config } = options;
@@ -124,8 +133,45 @@ export function createAdapterServer(options: AdapterServerOptions): {
       defaultBotId: config.hyperbot.defaultBotId,
     });
   const bridge = new ConversationBridge(gateway, hyperbotClient);
-  const interactionBridge = new InteractionBridge({ gateway, hyperbot: hyperbotClient });
+  const pushService = new PushService({
+    workspaceDir: config.workspaceDir,
+    workspaceId: config.workspaceId,
+    pushOrigin: config.pushOrigin,
+    allowInsecureLocalhost: config.allowInsecurePushLocalhost,
+    gateway,
+    getWorkloadToken: () => activation.getActiveWorkloadToken(),
+  });
+  const interactionBridge = new InteractionBridge({
+    gateway,
+    hyperbot: hyperbotClient,
+    onActionOpened: (accountId, card) => {
+      void pushService.sendPush(accountId, {
+        dedupKey: `interaction_open:${card.interaction_id}`,
+        kind: "interaction_needed",
+        title: "Action required",
+        body: card.text.slice(0, 120),
+        target: { kind: "interaction", id: card.interaction_id },
+      });
+    },
+  });
   bridge.setInteractionBridge(interactionBridge);
+  bridge.setOnRunCompleted((accountId, info) => {
+    if (info.outcome === "completed") {
+      void pushService.sendPush(accountId, {
+        dedupKey: `run_completed:${info.runId}`,
+        kind: "run_completed",
+        title: "Reply ready",
+        body: "Your assistant finished replying.",
+        target: { kind: "task", id: info.taskId },
+      });
+    }
+  });
+  const connectorBridge = new ConnectorBridge({
+    gateway,
+    enabledProviders: config.enabledConnectorProviders,
+    oauthCallbackUrl: config.oauthCallbackUrl,
+  });
+  const deviceBridge = new DeviceBridge(gateway);
   const fileService = new FileService({
     workspaceDir: config.workspaceDir,
     store,
@@ -241,6 +287,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
       gateway.closeAll(1012, "service_restart");
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      deviceBridge.close();
+      pushService.close();
       fileService.close();
       store.close();
       await upstream.stop();
@@ -257,11 +305,14 @@ export function createAdapterServer(options: AdapterServerOptions): {
       bridge,
       fileService,
       interactionBridge,
+      pushService,
+      connectorBridge,
+      deviceBridge,
       port: actualPort,
       host: config.host,
       close,
     };
   };
 
-  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, fileService, interactionBridge, start };
+  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, fileService, interactionBridge, pushService, connectorBridge, deviceBridge, start };
 }

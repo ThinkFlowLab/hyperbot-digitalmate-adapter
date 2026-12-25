@@ -45,12 +45,19 @@ export class ConversationBridge {
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
   private interactionBridge?: InteractionBridge;
+  private onRunCompleted?: (accountId: string, info: { runId: string; taskId: string; messageId: string; outcome: "completed" | "failed" | "cancelled" }) => void;
   private readonly conversations = new Map<string, string>(); // accountId:target -> conversationId
   private readonly requests = new Map<string, RequestRecord>(); // accountId:sendOpId -> record
   private readonly activeStreams = new Map<string, AbortController>(); // runId -> controller
 
   setInteractionBridge(bridge: InteractionBridge): void {
     this.interactionBridge = bridge;
+  }
+
+  setOnRunCompleted(
+    cb: (accountId: string, info: { runId: string; taskId: string; messageId: string; outcome: "completed" | "failed" | "cancelled" }) => void,
+  ): void {
+    this.onRunCompleted = cb;
   }
 
   constructor(gateway: Hmc1Gateway, hyperbot: HyperbotClient) {
@@ -315,6 +322,13 @@ export class ConversationBridge {
       });
 
       this.gateway.emitStateChanged(record.account_id);
+
+      this.onRunCompleted?.(record.account_id, {
+        runId: record.run_id,
+        taskId: record.task_id,
+        messageId: record.reply_message_id,
+        outcome,
+      });
 
       // Emit reply.terminal ONLY after terminal state is persisted, and ONLY to sessions with reply_terminal feature
       this.gateway.emitEvent(
