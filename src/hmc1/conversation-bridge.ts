@@ -34,6 +34,7 @@ const MESSAGE_SEND_KEYS = new Set([
   "profiling",
 ]);
 const MESSAGE_LIST_KEYS = new Set(["bee_id", "before", "limit"]);
+const ACTIVITY_LIST_KEYS = new Set(["bee_id", "task_id", "cursor", "limit"]);
 const REQUEST_GET_KEYS = new Set(["send_operation_id"]);
 const REPLY_GET_KEYS = new Set(["send_operation_id"]);
 const REPLY_STOP_KEYS = new Set(["operation_id", "send_operation_id"]);
@@ -66,6 +67,7 @@ export class ConversationBridge {
 
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
     gateway.registerMethod("message.list", (p, s) => this.handleMessageList(p, s));
+    gateway.registerMethod("activity.list", (p, s) => this.handleActivityList(p, s));
     gateway.registerMethod("request.get", (p, s) => this.handleRequestGet(p, s));
     gateway.registerMethod("reply.get", (p, s) => this.handleReplyGet(p, s));
     gateway.registerMethod("reply.stop", (p, s) => this.handleReplyStop(p, s));
@@ -429,6 +431,26 @@ export class ConversationBridge {
           finalize("failed", "Lost connection to Hyperbot event stream");
         }
       });
+  }
+
+  private handleActivityList(
+    params: Record<string, unknown>,
+    _session: Hmc1Session,
+  ): { items: Array<Record<string, unknown>>; next_cursor: string | null } {
+    assertNoUnknownKeys(params, ACTIVITY_LIST_KEYS, "activity.list");
+    if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "bee_id must be a valid ID");
+    }
+    if (params.task_id !== undefined && !isValidId(params.task_id)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "task_id must be a valid ID");
+    }
+    if (params.cursor !== undefined && !isValidId(params.cursor)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "cursor must be a valid ID");
+    }
+    if (params.limit !== undefined && (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > 200)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "limit must be an integer between 1 and 200");
+    }
+    return { items: [], next_cursor: null };
   }
 
   private handleMessageList(params: Record<string, unknown>, session: Hmc1Session) {

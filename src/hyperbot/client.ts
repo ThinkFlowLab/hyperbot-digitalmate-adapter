@@ -118,8 +118,52 @@ export class HyperbotClient {
     return (await res.json()) as T;
   }
 
-  async createConversation(botId = this.defaultBotId): Promise<{ id: string; botId: string }> {
-    return this.requestJson("POST", "/v1/conversations", { botId });
+  private resolvedDefaultBotId?: string;
+
+  async listBots(): Promise<Array<{ id: string; name?: string }>> {
+    return this.requestJson("GET", "/v1/bots");
+  }
+
+  async createBot(input: { name: string; instructions: string }): Promise<{ id: string; name?: string }> {
+    return this.requestJson("POST", "/v1/bots", input);
+  }
+
+  async resolveBotId(requestedBotId?: string): Promise<string> {
+    if (requestedBotId && requestedBotId !== this.defaultBotId) {
+      return requestedBotId;
+    }
+    if (this.resolvedDefaultBotId) {
+      return this.resolvedDefaultBotId;
+    }
+    try {
+      const bots = await this.listBots();
+      const exact = bots.find((b) => b.id === this.defaultBotId);
+      if (exact) {
+        this.resolvedDefaultBotId = exact.id;
+        return exact.id;
+      }
+      if (bots.length > 0 && bots[0]?.id) {
+        this.resolvedDefaultBotId = bots[0].id;
+        return bots[0].id;
+      }
+      const created = await this.createBot({
+        name: "Beebou",
+        instructions: "You are Beebou, the user's helpful personal assistant.",
+      });
+      this.resolvedDefaultBotId = created.id;
+      return created.id;
+    } catch (err) {
+      // Preserve compatibility with lightweight mocks that do not implement /v1/bots.
+      if (err instanceof Error && /(404)|(405)/.test(err.message)) {
+        return requestedBotId ?? this.defaultBotId;
+      }
+      throw err;
+    }
+  }
+
+  async createConversation(botId?: string): Promise<{ id: string; botId: string }> {
+    const resolvedBotId = await this.resolveBotId(botId);
+    return this.requestJson("POST", "/v1/conversations", { botId: resolvedBotId });
   }
 
   async sendMessage(
