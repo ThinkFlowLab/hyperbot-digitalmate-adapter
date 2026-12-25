@@ -17,18 +17,46 @@ export interface HyperbotUpstreamOptions {
   fetchImpl?: typeof fetch;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const bare = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return bare === "localhost" || bare === "::1" || bare === "127.0.0.1" || bare.startsWith("127.");
+}
+
+export function needsInsecureModelHttp(apiBase: string): boolean {
+  try {
+    const parsed = new URL(apiBase);
+    return parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function buildHyperbotModelEnv(
   settings: ModelEnvSettings,
   workspaceDir: string,
+  apiUrl?: string,
 ): Record<string, string> {
   const env: Record<string, string> = {
     HYPERBOT_HOST: "127.0.0.1",
-    HYPERBOT_DATA_ROOT: path.join(workspaceDir, "hyperbot"),
+    HYPERBOT_DATA_DIR: path.join(workspaceDir, "hyperbot"),
     HYPERBOT_MODEL_URL: settings.apiBase,
     HYPERBOT_MODEL_KEY: settings.apiKey,
   };
   if (settings.model) {
     env.HYPERBOT_MODEL = settings.model;
+  }
+  if (needsInsecureModelHttp(settings.apiBase)) {
+    env.HYPERBOT_ALLOW_INSECURE_MODEL_HTTP = "1";
+  }
+  if (apiUrl) {
+    try {
+      const parsed = new URL(apiUrl);
+      if (parsed.port) {
+        env.HYPERBOT_PORT = parsed.port;
+      }
+    } catch {
+      // Ignore unparseable apiUrl; Hyperbot defaults to 8701.
+    }
   }
   return env;
 }
@@ -61,7 +89,7 @@ export class HyperbotUpstream {
   }
 
   async configureAndStart(settings: ModelEnvSettings): Promise<void> {
-    const modelEnv = buildHyperbotModelEnv(settings, this.workspaceDir);
+    const modelEnv = buildHyperbotModelEnv(settings, this.workspaceDir, this.apiUrl);
     this.appliedModelEnv = modelEnv;
 
     if (this.startCommand && !this.child) {

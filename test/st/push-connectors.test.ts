@@ -47,7 +47,7 @@ test("[ST] Push registration persistence, retry/dedup across restarts, and conne
     res.writeHead(404).end();
   });
   const mockHyperbot = http.createServer((req, res) => {
-    res.writeHead(req.url === "/v1/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
+    res.writeHead(req.url === "/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
   });
   await Promise.all([
     new Promise<void>((r) => mockGateway.listen(0, "127.0.0.1", () => r())),

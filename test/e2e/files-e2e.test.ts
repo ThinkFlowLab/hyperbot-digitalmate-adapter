@@ -32,7 +32,7 @@ function makeRpc(ws: WebSocket) {
 test("[E2E] Multi-chunk WS upload (>64KiB) -> HTTP replace -> WS chunked read -> artifact.list/listRecent -> restart durability", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-e2e-files-"));
   const mockHyperbot = http.createServer((req, res) => {
-    res.writeHead(req.url === "/v1/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
+    res.writeHead(req.url === "/health/ready" ? 200 : 404).end(JSON.stringify({ status: "ready" }));
   });
   await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
   const hbPort = (mockHyperbot.address() as { port: number }).port;
