@@ -1,0 +1,432 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import WebSocket from "ws";
+import { loadConfig } from "../src/config.js";
+import { createAdapterServer } from "../src/server.js";
+
+interface WsCollector {
+  frames: Array<Record<string, unknown>>;
+  rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  waitForEvent: (
+    eventName: string,
+    predicate?: (data: Record<string, unknown>) => boolean,
+    timeoutMs?: number,
+  ) => Promise<Record<string, unknown>>;
+}
+
+function createWsCollector(ws: WebSocket): WsCollector {
+  const frames: Array<Record<string, unknown>> = [];
+  const pendingRpc = new Map<string, (frame: Record<string, unknown>) => void>();
+  const eventWaiters: Array<{
+    eventName: string;
+    predicate?: (data: Record<string, unknown>) => boolean;
+    resolve: (frame: Record<string, unknown>) => void;
+  }> = [];
+
+  ws.on("message", (raw) => {
+    const frame = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+    frames.push(frame);
+    if (frame.type === "response" && typeof frame.id === "string") {
+      const cb = pendingRpc.get(frame.id);
+      if (cb) {
+        pendingRpc.delete(frame.id);
+        cb(frame);
+      }
+    } else if (frame.type === "event" && typeof frame.event === "string") {
+      const data = (frame.data ?? {}) as Record<string, unknown>;
+      for (let i = eventWaiters.length - 1; i >= 0; i--) {
+        const w = eventWaiters[i]!;
+        if (w.eventName === frame.event && (!w.predicate || w.predicate(data))) {
+          eventWaiters.splice(i, 1);
+          w.resolve(frame);
+        }
+      }
+    }
+  });
+
+  let reqSeq = 0;
+  return {
+    frames,
+    rpc(method, params) {
+      const id = `req-${++reqSeq}`;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRpc.delete(id);
+          reject(new Error(`RPC timeout for ${method}`));
+        }, 4000);
+        pendingRpc.set(id, (frame) => {
+          clearTimeout(timer);
+          resolve(frame);
+        });
+        ws.send(JSON.stringify({ type: "request", id, method, params }));
+      });
+    },
+    waitForEvent(eventName, predicate, timeoutMs = 4000) {
+      const existing = frames.find(
+        (f) =>
+          f.type === "event" &&
+          f.event === eventName &&
+          (!predicate || predicate((f.data ?? {}) as Record<string, unknown>)),
+      );
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timeout waiting for event ${eventName}`)), timeoutMs);
+        eventWaiters.push({
+          eventName,
+          predicate,
+          resolve: (frame) => {
+            clearTimeout(timer);
+            resolve(frame);
+          },
+        });
+      });
+    },
+  };
+}
+
+test("End-to-end HM-C1 messaging, Last-Event-ID SSE resume, message.delta full drafts, reply.terminal, and idempotency", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-bridge-e2e-"));
+  let dispatchCount = 0;
+  let sseConnections = 0;
+  let lastEventIdSeen: string | undefined;
+  let runState = "running";
+
+  const mockHyperbot = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    if (url.pathname === "/v1/health/ready") {
+      res.writeHead(200).end(JSON.stringify({ status: "ready" }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations") {
+      res.writeHead(201, { "content-type": "application/json" }).end(
+        JSON.stringify({ id: "conv-1", botId: body.botId ?? "default" }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations/conv-1/messages") {
+      dispatchCount++;
+      res.writeHead(201, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          message: { id: "hb-msg-1", conversationId: "conv-1", text: body.text, createdAt: "2026-12-25T10:00:00Z" },
+          runs: [{ id: "run-1", conversationId: "conv-1", state: "running", attempt: 1 }],
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-1") {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ id: "run-1", state: runState, attempt: 1, output: "Hello, HarmonyOS!" }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-1/events") {
+      sseConnections++;
+      const lastId = req.headers["last-event-id"] as string | undefined;
+      if (lastId) lastEventIdSeen = lastId;
+
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+      });
+      res.write(": connected\n\n");
+
+      if (!lastId) {
+        // First SSE connection: emit 2 deltas, then abruptly close to simulate Hyperbot 25s SSE window!
+        res.write(
+          `id: 1\ndata: ${JSON.stringify({ id: 1, runId: "run-1", type: "run.output_changed", change: { revision: 1, delta: "Hel" } })}\n\n`,
+        );
+        res.write(
+          `id: 2\ndata: ${JSON.stringify({ id: 2, runId: "run-1", type: "run.output_changed", change: { revision: 2, delta: "Hello, " } })}\n\n`,
+        );
+        // Note: event 2 had replace=false -> wait, let's test replace: true on event 2!
+        res.end();
+        return;
+      }
+
+      // Second SSE connection with Last-Event-ID: 2 -> emit event 3 and terminal completed
+      res.write(
+        `id: 3\ndata: ${JSON.stringify({ id: 3, runId: "run-1", type: "run.output_changed", change: { revision: 3, delta: "Hello, HarmonyOS!", replace: true } })}\n\n`,
+      );
+      runState = "completed";
+      res.write(
+        `id: 4\ndata: ${JSON.stringify({ id: 4, runId: "run-1", type: "run.state_changed", state: "completed", attempt: 1 })}\n\n`,
+      );
+      res.end();
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
+  const hbPort = (mockHyperbot.address() as { port: number }).port;
+
+  const config = loadConfig({
+    HOST: "127.0.0.1",
+    PORT: "0",
+    DIGITALMATE_WORKSPACE: tmpDir,
+    API_BASE: "http://127.0.0.1:4000/v1",
+    API_KEY: "sk-dev",
+    HYPERBOT_API_URL: `http://127.0.0.1:${hbPort}`,
+  });
+
+  const adapter = createAdapterServer({ config });
+  const running = await adapter.start();
+
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${running.port}/digitalmate/ws`, { perMessageDeflate: false });
+    await new Promise<void>((r) => ws.once("open", () => r()));
+    const client = createWsCollector(ws);
+
+    const openRes = await client.rpc("session.open", { device_capabilities: [] });
+    assert.ok(((openRes.result as Record<string, unknown>).features as string[]).includes("reply_terminal"));
+
+    const sendOpId = crypto.randomUUID();
+    const sendRes = await client.rpc("message.send", {
+      operation_id: sendOpId,
+      text: "Say hi to HarmonyOS",
+    });
+    const receipt = sendRes.result as Record<string, unknown>;
+    assert.equal(receipt.status, "accepted");
+    assert.deepEqual(receipt.effect, { kind: "message", message_id: "hb-msg-1" });
+
+    // Idempotent replay with same operation_id + params returns original receipt without second Hyperbot dispatch
+    const replayRes = await client.rpc("message.send", {
+      operation_id: sendOpId,
+      text: "Say hi to HarmonyOS",
+    });
+    assert.deepEqual(replayRes.result, receipt);
+    assert.equal(dispatchCount, 1);
+
+    // Mutated params with same operation_id -> CONFLICT
+    const conflictRes = await client.rpc("message.send", {
+      operation_id: sendOpId,
+      text: "Different text",
+    });
+    assert.equal((conflictRes.error as Record<string, unknown>).code, "CONFLICT");
+
+    // Wait for reply.terminal after SSE reconnect with Last-Event-ID
+    const terminalEv = await client.waitForEvent(
+      "reply.terminal",
+      (d) => d.send_operation_id === sendOpId,
+    );
+    assert.equal((terminalEv.data as Record<string, unknown>).outcome_kind, "completed");
+    assert.equal((terminalEv.data as Record<string, unknown>).message_id, "msg-a-run-1");
+    assert.equal(sseConnections, 2);
+    assert.equal(lastEventIdSeen, "2");
+
+    // Verify full-draft message.delta frames with monotonic seq 1, 2, 3
+    const deltas = client.frames
+      .filter((f) => f.type === "event" && f.event === "message.delta")
+      .map((f) => f.data as { seq: number; text: string; message_id: string });
+    assert.equal(deltas.length, 3);
+    assert.deepEqual(
+      deltas.map((d) => ({ seq: d.seq, text: d.text })),
+      [
+        { seq: 1, text: "Hel" },
+        { seq: 2, text: "HelHello, " },
+        { seq: 3, text: "Hello, HarmonyOS!" },
+      ],
+    );
+
+    // Verify message.list, request.get, reply.get, and state.sync
+    const listRes = await client.rpc("message.list", { limit: 10 });
+    const listResult = listRes.result as { messages: Array<{ message_id: string; text: string; author: string }>; next_before: string | null };
+    assert.equal(listResult.messages.length, 2);
+    assert.equal(listResult.messages[0]?.author, "user");
+    assert.equal(listResult.messages[1]?.text, "Hello, HarmonyOS!");
+
+    const reqGet = await client.rpc("request.get", { send_operation_id: sendOpId });
+    assert.equal((reqGet.result as Record<string, unknown>).status, "completed");
+
+    const replyGet = await client.rpc("reply.get", { send_operation_id: sendOpId });
+    assert.equal((replyGet.result as Record<string, unknown>).status, "completed");
+
+    ws.close();
+  } finally {
+    await running.close();
+    mockHyperbot.closeAllConnections();
+    await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("reply.stop, task.control (steer, stop, UNSUPPORTED), context.reset, history.clear, and task.clear", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dm-bridge-ctrl-"));
+  let cancelCalls = 0;
+  let steerCalls = 0;
+  let sseRes: http.ServerResponse | null = null;
+  let runState = "running";
+
+  const mockHyperbot = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    if (url.pathname === "/v1/health/ready") {
+      res.writeHead(200).end(JSON.stringify({ status: "ready" }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations") {
+      res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ id: "conv-2", botId: "default" }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations/conv-2/messages") {
+      res.writeHead(201, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          message: { id: "u-msg-2", conversationId: "conv-2", text: body.text },
+          runs: [{ id: "run-2", conversationId: "conv-2", state: "running", attempt: 1 }],
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-2") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "run-2", state: runState, attempt: 1 }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(": connected\n\n");
+      if (runState === "cancelled") {
+        res.write(
+          `id: 9\ndata: ${JSON.stringify({ id: 9, runId: "run-2", type: "run.state_changed", state: "cancelled", attempt: 1 })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+      sseRes = res;
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/runs/run-2/steering") {
+      steerCalls++;
+      res.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify({ status: "accepted" }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/runs/run-2/cancel") {
+      cancelCalls++;
+      runState = "cancelled";
+      if (sseRes && !sseRes.writableEnded) {
+        sseRes.write(
+          `id: 9\ndata: ${JSON.stringify({ id: 9, runId: "run-2", type: "run.state_changed", state: "cancelled", attempt: 1 })}\n\n`,
+        );
+        sseRes.end();
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "run-2", state: "cancelled", attempt: 1 }));
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
+  const hbPort = (mockHyperbot.address() as { port: number }).port;
+
+  const config = loadConfig({
+    HOST: "127.0.0.1",
+    PORT: "0",
+    DIGITALMATE_WORKSPACE: tmpDir,
+    API_BASE: "http://127.0.0.1:4000/v1",
+    API_KEY: "sk-dev",
+    HYPERBOT_API_URL: `http://127.0.0.1:${hbPort}`,
+  });
+
+  const adapter = createAdapterServer({ config });
+  const running = await adapter.start();
+
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${running.port}/digitalmate/ws`, { perMessageDeflate: false });
+    await new Promise<void>((r) => ws.once("open", () => r()));
+    const client = createWsCollector(ws);
+
+    await client.rpc("session.open", { device_capabilities: [] });
+
+    const sendOpId = crypto.randomUUID();
+    await client.rpc("message.send", { operation_id: sendOpId, text: "Long running task" });
+
+    // task.control steer -> accepted
+    const steerRes = await client.rpc("task.control", {
+      operation_id: crypto.randomUUID(),
+      task_id: "task-run-2",
+      action: "steer",
+      run_id: "run-2",
+      text: "Focus on summary",
+    });
+    assert.equal((steerRes.result as Record<string, unknown>).status, "accepted");
+    assert.equal(steerCalls, 1);
+
+    // task.control unsupported action -> UNSUPPORTED
+    const unsupportedRes = await client.rpc("task.control", {
+      operation_id: crypto.randomUUID(),
+      task_id: "task-run-2",
+      action: "preempt",
+      run_id: "run-2",
+      text: "preempt me",
+    });
+    assert.equal((unsupportedRes.error as Record<string, unknown>).code, "UNSUPPORTED");
+
+    // reply.stop cancels the run and emits reply.terminal (cancelled)
+    const stopRes = await client.rpc("reply.stop", {
+      operation_id: crypto.randomUUID(),
+      send_operation_id: sendOpId,
+    });
+    assert.equal((stopRes.result as Record<string, unknown>).status, "accepted");
+    assert.equal(cancelCalls, 1);
+
+    const terminalEv = await client.waitForEvent("reply.terminal", (d) => d.send_operation_id === sendOpId);
+    assert.equal((terminalEv.data as Record<string, unknown>).outcome_kind, "cancelled");
+
+    // task.clear clears terminal task-run-2 and skips unknown task
+    const clearTasksRes = await client.rpc("task.clear", {
+      operation_id: crypto.randomUUID(),
+      task_ids: ["task-run-2", "task-missing"],
+    });
+    const clearEffect = (clearTasksRes.result as { effect: { cleared_ids: string[]; skipped_ids: string[] } }).effect;
+    assert.deepEqual(clearEffect.cleared_ids, ["task-run-2"]);
+    assert.deepEqual(clearEffect.skipped_ids, ["task-missing"]);
+
+    // context.reset rejects stale generation and succeeds with current generation (1 -> 2)
+    const staleReset = await client.rpc("context.reset", {
+      operation_id: crypto.randomUUID(),
+      expected_generation: 99,
+    });
+    assert.equal((staleReset.error as Record<string, unknown>).code, "STALE_TARGET");
+
+    const okReset = await client.rpc("context.reset", {
+      operation_id: crypto.randomUUID(),
+      expected_generation: 1,
+    });
+    assert.deepEqual((okReset.result as Record<string, unknown>).effect, { kind: "context", generation: 2 });
+
+    // history.clear clears up through u-msg-2 at generation 2 -> 3
+    const clearHist = await client.rpc("history.clear", {
+      operation_id: crypto.randomUUID(),
+      through: "u-msg-2",
+      expected_generation: 2,
+    });
+    assert.deepEqual((clearHist.result as Record<string, unknown>).effect, {
+      kind: "history",
+      through: "u-msg-2",
+      generation: 3,
+    });
+
+    const listAfterClear = await client.rpc("message.list", {});
+    assert.equal(((listAfterClear.result as { messages: unknown[] }).messages).length, 0);
+
+    ws.close();
+  } finally {
+    await running.close();
+    mockHyperbot.closeAllConnections();
+    await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

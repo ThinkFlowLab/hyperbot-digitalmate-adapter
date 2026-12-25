@@ -23,6 +23,8 @@ export interface AdapterConfig {
   };
   hyperbot: {
     apiUrl: string;
+    apiToken: string | undefined;
+    defaultBotId: string;
     healthPath: string;
     startCommand: string | undefined;
     readyTimeoutMs: number;
@@ -94,6 +96,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
     undefined;
 
   const hyperbotApiUrl = (env.HYPERBOT_API_URL?.trim() || "http://127.0.0.1:8701").replace(/\/+$/, "");
+  const hyperbotApiToken = env.HYPERBOT_API_TOKEN?.trim() || undefined;
+  const hyperbotDefaultBotId = env.HYPERBOT_DEFAULT_BOT_ID?.trim() || "default";
   const hyperbotHealthPath = env.HYPERBOT_HEALTH_PATH?.trim() || "/v1/health/ready";
   const hyperbotStartCommand = env.HYPERBOT_START_COMMAND?.trim() || undefined;
 
@@ -134,6 +138,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
     },
     hyperbot: {
       apiUrl: hyperbotApiUrl,
+      apiToken: hyperbotApiToken,
+      defaultBotId: hyperbotDefaultBotId,
       healthPath: hyperbotHealthPath,
       startCommand: hyperbotStartCommand,
       readyTimeoutMs,

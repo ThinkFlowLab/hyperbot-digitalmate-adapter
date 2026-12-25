@@ -11,6 +11,8 @@ import {
 import { HyperbotUpstream } from "./hyperbot-process.js";
 import { AdapterStore } from "./store/sqlite-store.js";
 import { Hmc1Gateway } from "./hmc1/transport.js";
+import { HyperbotClient } from "./hyperbot/client.js";
+import { ConversationBridge } from "./hmc1/conversation-bridge.js";
 
 const WS_PATHS = new Set(["/digitalmate/ws", "/mobile/v1/ws"]);
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024; // 1 MiB
@@ -21,6 +23,7 @@ export interface AdapterServerOptions {
   activation?: ActivationManager;
   store?: AdapterStore;
   gateway?: Hmc1Gateway;
+  hyperbotClient?: HyperbotClient;
   onWebSocketConnection?: (ws: WebSocket, req: IncomingMessage, ctx: { accountId: string }) => void;
 }
 
@@ -31,6 +34,8 @@ export interface RunningAdapterServer {
   activation: ActivationManager;
   store: AdapterStore;
   gateway: Hmc1Gateway;
+  hyperbotClient: HyperbotClient;
+  bridge: ConversationBridge;
   port: number;
   host: string;
   close: () => Promise<void>;
@@ -73,6 +78,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
   activation: ActivationManager;
   store: AdapterStore;
   gateway: Hmc1Gateway;
+  hyperbotClient: HyperbotClient;
+  bridge: ConversationBridge;
   start: () => Promise<RunningAdapterServer>;
 } {
   const { config } = options;
@@ -103,6 +110,14 @@ export function createAdapterServer(options: AdapterServerOptions): {
     );
 
   const gateway = options.gateway ?? new Hmc1Gateway({ store });
+  const hyperbotClient =
+    options.hyperbotClient ??
+    new HyperbotClient({
+      apiUrl: config.hyperbot.apiUrl,
+      apiToken: config.hyperbot.apiToken,
+      defaultBotId: config.hyperbot.defaultBotId,
+    });
+  const bridge = new ConversationBridge(gateway, hyperbotClient);
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -203,6 +218,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
     const actualPort = typeof addr === "object" && addr ? addr.port : config.port;
 
     const close = async (): Promise<void> => {
+      bridge.close();
       activation.close();
       gateway.closeAll(1012, "service_restart");
       await new Promise<void>((resolve) => wss.close(() => resolve()));
@@ -218,11 +234,13 @@ export function createAdapterServer(options: AdapterServerOptions): {
       activation,
       store,
       gateway,
+      hyperbotClient,
+      bridge,
       port: actualPort,
       host: config.host,
       close,
     };
   };
 
-  return { server, wss, upstream, activation, store, gateway, start };
+  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, start };
 }
