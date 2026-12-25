@@ -8,6 +8,21 @@ export interface HyperbotRun {
   error?: string;
 }
 
+export interface HyperbotActionRequest {
+  id: string;
+  runId: string;
+  botId?: string;
+  kind: "approval" | "clarification" | "takeover";
+  status: "pending" | "approved" | "denied" | "answered" | "expired";
+  prompt?: string;
+  question?: string;
+  toolName?: string;
+  parameters?: Record<string, unknown>;
+  options?: Array<string | { id: string; label: string }>;
+  allowOther?: boolean;
+  expiresAt?: string;
+}
+
 export interface HyperbotMessage {
   id: string;
   conversationId?: string;
@@ -135,6 +150,20 @@ export class HyperbotClient {
     const body: Record<string, unknown> = {};
     if (expectedAttempt !== undefined) body.expectedAttempt = expectedAttempt;
     return this.requestJson("POST", `/v1/runs/${encodeURIComponent(runId)}/cancel`, body);
+  }
+
+  async listActionsInbox(): Promise<{ items: HyperbotActionRequest[]; eventCursor?: number }> {
+    return this.requestJson("GET", "/v1/actions/inbox");
+  }
+
+  async resolveAction(
+    actionId: string,
+    input: { decision: "approve" | "deny" | "answer"; text?: string; expectedAttempt?: number },
+  ): Promise<HyperbotActionRequest> {
+    const body: Record<string, unknown> = { decision: input.decision };
+    if (input.text !== undefined) body.text = input.text;
+    if (input.expectedAttempt !== undefined) body.expectedAttempt = input.expectedAttempt;
+    return this.requestJson("POST", `/v1/actions/${encodeURIComponent(actionId)}/resolve`, body);
   }
 
   async steerRun(

@@ -14,6 +14,7 @@ import { Hmc1Gateway } from "./hmc1/transport.js";
 import { HyperbotClient } from "./hyperbot/client.js";
 import { ConversationBridge } from "./hmc1/conversation-bridge.js";
 import { FileService } from "./files/file-service.js";
+import { InteractionBridge } from "./hmc1/interaction-bridge.js";
 
 const WS_PATHS = new Set(["/digitalmate/ws", "/mobile/v1/ws"]);
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024; // 1 MiB
@@ -38,6 +39,7 @@ export interface RunningAdapterServer {
   hyperbotClient: HyperbotClient;
   bridge: ConversationBridge;
   fileService: FileService;
+  interactionBridge: InteractionBridge;
   port: number;
   host: string;
   close: () => Promise<void>;
@@ -83,6 +85,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
   hyperbotClient: HyperbotClient;
   bridge: ConversationBridge;
   fileService: FileService;
+  interactionBridge: InteractionBridge;
   start: () => Promise<RunningAdapterServer>;
 } {
   const { config } = options;
@@ -121,6 +124,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
       defaultBotId: config.hyperbot.defaultBotId,
     });
   const bridge = new ConversationBridge(gateway, hyperbotClient);
+  const interactionBridge = new InteractionBridge({ gateway, hyperbot: hyperbotClient });
+  bridge.setInteractionBridge(interactionBridge);
   const fileService = new FileService({
     workspaceDir: config.workspaceDir,
     store,
@@ -251,11 +256,12 @@ export function createAdapterServer(options: AdapterServerOptions): {
       hyperbotClient,
       bridge,
       fileService,
+      interactionBridge,
       port: actualPort,
       host: config.host,
       close,
     };
   };
 
-  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, fileService, start };
+  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, fileService, interactionBridge, start };
 }
