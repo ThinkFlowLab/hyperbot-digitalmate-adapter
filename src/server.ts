@@ -13,6 +13,7 @@ import { AdapterStore } from "./store/sqlite-store.js";
 import { Hmc1Gateway } from "./hmc1/transport.js";
 import { HyperbotClient } from "./hyperbot/client.js";
 import { ConversationBridge } from "./hmc1/conversation-bridge.js";
+import { FileService } from "./files/file-service.js";
 
 const WS_PATHS = new Set(["/digitalmate/ws", "/mobile/v1/ws"]);
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024; // 1 MiB
@@ -36,6 +37,7 @@ export interface RunningAdapterServer {
   gateway: Hmc1Gateway;
   hyperbotClient: HyperbotClient;
   bridge: ConversationBridge;
+  fileService: FileService;
   port: number;
   host: string;
   close: () => Promise<void>;
@@ -80,6 +82,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
   gateway: Hmc1Gateway;
   hyperbotClient: HyperbotClient;
   bridge: ConversationBridge;
+  fileService: FileService;
   start: () => Promise<RunningAdapterServer>;
 } {
   const { config } = options;
@@ -118,6 +121,11 @@ export function createAdapterServer(options: AdapterServerOptions): {
       defaultBotId: config.hyperbot.defaultBotId,
     });
   const bridge = new ConversationBridge(gateway, hyperbotClient);
+  const fileService = new FileService({
+    workspaceDir: config.workspaceDir,
+    store,
+    gateway,
+  });
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -168,6 +176,11 @@ export function createAdapterServer(options: AdapterServerOptions): {
 
     if (!activation.isReady) {
       sendJson(res, 503, { error: "sandbox_not_ready" });
+      return;
+    }
+
+    const accountId = activation.getSnapshot().accountId ?? "local-dev";
+    if (await fileService.handleHttpRequest(req, res, pathname, accountId)) {
       return;
     }
 
@@ -223,6 +236,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       gateway.closeAll(1012, "service_restart");
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      fileService.close();
       store.close();
       await upstream.stop();
     };
@@ -236,11 +250,12 @@ export function createAdapterServer(options: AdapterServerOptions): {
       gateway,
       hyperbotClient,
       bridge,
+      fileService,
       port: actualPort,
       host: config.host,
       close,
     };
   };
 
-  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, start };
+  return { server, wss, upstream, activation, store, gateway, hyperbotClient, bridge, fileService, start };
 }
