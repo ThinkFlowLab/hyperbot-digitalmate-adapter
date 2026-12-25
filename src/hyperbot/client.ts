@@ -70,7 +70,7 @@ export interface HyperbotClientOptions {
   maxReconnectAttempts?: number;
 }
 
-export const TERMINAL_RUN_STATES = new Set(["completed", "failed", "cancelled"]);
+export const TERMINAL_RUN_STATES = new Set(["succeeded", "completed", "failed", "cancelled", "interrupted"]);
 
 export class HyperbotClient {
   private readonly apiUrl: string;
