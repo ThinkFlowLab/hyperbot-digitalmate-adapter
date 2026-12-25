@@ -116,7 +116,7 @@ test("End-to-end HM-C1 messaging, Last-Event-ID SSE resume, message.delta full d
       dispatchCount++;
       res.writeHead(201, { "content-type": "application/json" }).end(
         JSON.stringify({
-          message: { id: "hb-msg-1", conversationId: "conv-1", text: body.text, createdAt: "2026-12-25T10:00:00Z" },
+          message: { id: "hb-msg-1", conversationId: "conv-1", text: body.input, createdAt: "2026-12-25T10:00:00Z" },
           runs: [{ id: "run-1", conversationId: "conv-1", state: "running", attempt: 1 }],
         }),
       );
@@ -284,7 +284,7 @@ test("reply.stop, task.control (steer, stop, UNSUPPORTED), context.reset, histor
     if (req.method === "POST" && url.pathname === "/v1/conversations/conv-2/messages") {
       res.writeHead(201, { "content-type": "application/json" }).end(
         JSON.stringify({
-          message: { id: "u-msg-2", conversationId: "conv-2", text: body.text },
+          message: { id: "u-msg-2", conversationId: "conv-2", text: body.input },
           runs: [{ id: "run-2", conversationId: "conv-2", state: "running", attempt: 1 }],
         }),
       );

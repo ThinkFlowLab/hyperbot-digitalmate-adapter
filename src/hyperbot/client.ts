@@ -175,7 +175,7 @@ export class HyperbotClient {
       idempotencyKey: string;
     },
   ): Promise<{ message: HyperbotMessage; runs: HyperbotRun[] }> {
-    const body: Record<string, unknown> = { text: input.text };
+    const body: Record<string, unknown> = { input: input.text };
     if (input.replyToMessageId) body.replyToMessageId = input.replyToMessageId;
     if (input.artifactIds && input.artifactIds.length > 0) body.artifactIds = input.artifactIds;
     return this.requestJson(

@@ -44,7 +44,7 @@ test("[E2E] Hyperbot run raises ActionRequest -> state.changed -> state.sync -> 
     if (req.method === "POST" && url.pathname === "/v1/conversations/conv-e2e/messages") {
       res.writeHead(201).end(
         JSON.stringify({
-          message: { id: "u-e2e-1", conversationId: "conv-e2e", text: body.text },
+          message: { id: "u-e2e-1", conversationId: "conv-e2e", text: body.input },
           runs: [{ id: "run-e2e-1", conversationId: "conv-e2e", state: "running", attempt: 1 }],
         }),
       );

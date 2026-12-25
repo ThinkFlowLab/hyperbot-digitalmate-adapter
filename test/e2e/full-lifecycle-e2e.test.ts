@@ -31,7 +31,7 @@ test("[E2E] Full reconnect lifecycle: phone backgrounding/disconnect recovers vi
     if (req.method === "POST" && url.pathname === "/v1/conversations/conv-rc/messages") {
       res.writeHead(201).end(
         JSON.stringify({
-          message: { id: "u-rc-1", conversationId: "conv-rc", text: body.text },
+          message: { id: "u-rc-1", conversationId: "conv-rc", text: body.input },
           runs: [{ id: "run-rc-1", conversationId: "conv-rc", state: "running", attempt: 1 }],
         }),
       );
