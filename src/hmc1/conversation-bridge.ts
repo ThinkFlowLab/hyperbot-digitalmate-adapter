@@ -244,14 +244,17 @@ export class ConversationBridge {
     this.dispatching.set(target, (this.dispatching.get(target) ?? 0) + 1);
     try {
       if (beeId) await this.directory.requireWrite(session.accountId,beeId);
+      if (fileRefs.length) this.fileResolver?.claimFiles(session.accountId,fileRefs);
+      const conversationId = await this.ensureConversation(session.accountId, beeId);
+      const team = !beeId && await this.hyperbot.automaticTeams();
       const artifactIds: string[] = [];
       if (fileRefs.length > 0 && this.fileResolver) {
-        this.fileResolver.claimFiles(session.accountId,fileRefs);
         for (let i = 0; i < fileRefs.length; i++) {
           const ref = fileRefs[i]!;
           const info = this.fileResolver.getFileInfo(session.accountId, ref.file_id, ref.version);
           const blob = this.fileResolver.getVersionBytes(session.accountId, ref.file_id, ref.version);
           const uploaded = await this.hyperbot.uploadArtifact({
+            ...(team ? {groupId: conversationId} : {}),
             name: info.name,
             bytes: blob.bytes,
             idempotencyKey: `${opId}-f${i}`,
@@ -260,8 +263,6 @@ export class ConversationBridge {
         }
       }
 
-      const conversationId = await this.ensureConversation(session.accountId, beeId);
-      const team = !beeId && await this.hyperbot.automaticTeams();
       const send = team ? this.hyperbot.sendTeamMessage : this.hyperbot.sendMessage;
       const dispatched = await send.call(this.hyperbot,conversationId, {
         text: text ?? "",

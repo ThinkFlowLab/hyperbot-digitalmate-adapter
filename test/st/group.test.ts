@@ -215,6 +215,8 @@ test("Home never submits to a group containing an unknown or shared specialist",
       return Response.json([{kind:"user",id:"a"},{kind:"bot",id:"default"},{kind:"bot",id:"other"}]);
     });
     try {
+      await assert.rejects(a.client.uploadArtifact({groupId:"g", name:"private.txt",
+        bytes:Buffer.from("private"),idempotencyKey:"upload"}), /Invalid team member/);
       await assert.rejects(a.client.sendTeamMessage("g",{text:"private",idempotencyKey:"k"}), /Invalid team member/);
     } finally { a.close(); }
   }

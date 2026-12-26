@@ -1,7 +1,7 @@
 import { mobileRpc } from "./mobile-rpc.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +26,7 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   const store = new Store(join(dir, "server.sqlite"));
   // Only model decisions are scripted. Tool availability, authorization, membership,
   // Run identities, delivery, SDK requests and mobile projections all come from real services.
+  let uploadRun;
   let release;
   const blocked = new Promise(resolve => { release = resolve; });
   const api = createApi({
@@ -34,6 +35,10 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
     runtime: {
       async resume() { throw Error("Unexpected tool rejection"); },
       async execute({runId, tools, input, history}) {
+        if (input === "inspect upload") {
+          uploadRun = runId;
+          return { protocol:1, runId, output:"received" };
+        }
         const fields = tools?.find(t => t.name === "delegate")?.parameters.properties;
         if (fields && ["check", "draft", "switch", "return", "revoke"].includes(input)) {
           assert.ok(fields.role && fields.project);
@@ -94,6 +99,30 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
     }
     assert.fail("Missing public reply to " + text);
   };
+  async function checkUpload(target = {}) {
+    const operation_id = randomUUID();
+    const name = "note.txt", bytes = Buffer.from(randomUUID());
+    await rpc("file.transfer.begin", {operation_id,name,media_type:"text/plain",size_bytes:bytes.length,
+      sha256:createHash("sha256").update(bytes).digest("hex")});
+    await rpc("file.transfer.append", {operation_id,offset:0,data:bytes.toString("base64")});
+    const {effect:{file}} = await rpc("file.transfer.commit", {operation_id});
+    uploadRun = undefined;
+    const message = {operation_id:randomUUID(),text:"inspect upload",files:[{file_id:file.file_id,version:file.version}], ...target};
+    const receipt = await rpc("message.send", message);
+    assert.equal(receipt.status,"accepted",JSON.stringify(receipt.error));
+    assert.deepEqual(await rpc("message.send", message),receipt);
+    for (let i=0; i<100 && (!uploadRun || (await history(target)).at(-1)?.text !== "received"); i++) await sleep(50);
+    assert.ok(uploadRun);
+    const run = await client.waitForRun(uploadRun,undefined,t.signal);
+    const inputs = await client.listInputArtifacts(run.id);
+    assert.equal(inputs.length,1);
+    const [artifact] = inputs;
+    if (target.bee_id) assert.ok(!run.groupId && !artifact.groupId);
+    else assert.ok(run.groupId && artifact.groupId === run.groupId);
+    assert.equal(artifact.name,name);
+    assert.deepEqual(Buffer.from(await (await client.downloadArtifact(artifact.id)).arrayBuffer()),bytes);
+    return run.groupId;
+  }
   await start();
   assert.ok((await client.capabilities()).features.includes("automatic-teams"));
   await send("hello", "beebou", "simple");
@@ -116,10 +145,12 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   await start();
   const resumed = await send("return", "bee", "continued work:check");
   assert.equal(resumed.author_bee_id, specialist);
+  const priorHome = await checkUpload();
   await rpc("context.reset", {operation_id:randomUUID(), expected_generation:1});
   const third = await send("check", "bee", "verified");
   assert.equal(third.author_bee_id, specialist);
   assert.equal((await client.listBots()).length, 2);
+  assert.notEqual(await checkUpload(),priorHome);
   const groups = await client.listGroups();
   assert.equal(groups.length, 2);
   for (const group of groups) {
@@ -142,6 +173,8 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   assert.equal(bots.find(b => b.id === draft.author_bee_id)?.name, "Museum curator");
   assert.equal((await client.listGroups()).length, 2);
   assert.deepEqual((await history(other)).map(m => m.text), ["private", "private reply"]);
+
+  await checkUpload(other);
 
   // Revoke a live specialist while the mobile projection is offline.
   const op = randomUUID();
