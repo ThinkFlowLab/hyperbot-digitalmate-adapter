@@ -282,6 +282,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
   });
 
   const start = async (): Promise<RunningAdapterServer> => {
+    await hyperbotClient.loadSdk(config.hyperbot.sdkPath);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(config.port, config.host, () => {

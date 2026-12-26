@@ -103,8 +103,14 @@ export class ConversationBridge {
     gateway.registerMethod("task.control", (p, s) => this.handleTaskControl(p, s));
     gateway.registerMethod("context.reset", (p, s) => gateway.store.transaction(() => this.handleContextReset(p, s)));
     gateway.registerMethod("history.clear", (p, s) => gateway.store.transaction(() => this.handleHistoryClear(p, s)));
+    const syncing=new Map<string,Promise<void>>();
     gateway.setBeforeStateSync(async accountId => {
-      await Promise.all([this.reconcilePendingReplies(accountId), this.directory.refresh(accountId).catch(() => undefined)]);
+      const current=syncing.get(accountId);
+      if (current) return current;
+      const work=Promise.all([this.reconcilePendingReplies(accountId), this.directory.refresh(accountId).catch(() => undefined)])
+        .then(()=>{}).finally(()=>syncing.delete(accountId));
+      syncing.set(accountId,work);
+      await work;
     });
     gateway.registerMethod("task.clear", (p, s) => this.handleTaskClear(p, s));
   }
@@ -522,13 +528,11 @@ export class ConversationBridge {
     }
 
     const work = (async () => {
-      const tasks = this.gateway.store.listObjects<Task>(accountId, "task").map((r) => r.value);
-      const matchedTask = reply.source_message_id
-        ? tasks.find((t) => t.source_message_id === reply.source_message_id)
-        : undefined;
-      const runId =
-        matchedTask?.run_id ??
-        (reply.message_id?.startsWith("msg-a-") ? reply.message_id.slice("msg-a-".length) : undefined);
+      const projectedId = reply.message_id?.replace(/^bee-conversation:/,"");
+      const knownRun = projectedId?.startsWith("msg-a-") ? projectedId.slice(6) : undefined;
+      const matchedTask = knownRun ? this.gateway.store.getObject<Task>(accountId,"task","task-"+knownRun)?.value :
+        this.gateway.store.listObjects<Task>(accountId,"task").find(r=>r.value.source_message_id===reply.source_message_id)?.value;
+      const runId = matchedTask?.run_id ?? knownRun;
 
       if (runId && this.activeStreams.has(runId)) {
         const active = this.requests.get(key);
@@ -577,7 +581,7 @@ export class ConversationBridge {
           }
         }
       } catch (err) {
-        if (err instanceof Error && /(404)/.test(err.message)) {
+        if (err instanceof Error && (/(404)/.test(err.message) || ("status" in err && err.status===404))) {
           this.finalizeProjection(record, "failed", "Upstream run no longer exists");
         }
         // Transient upstream errors leave the projection intact for retry on next poll.
@@ -597,13 +601,7 @@ export class ConversationBridge {
     const pending: Array<Promise<void>> = [];
     for (const acc of accounts) {
       this.groups.resume(acc);
-      const replies = this.gateway.store.listObjects<Reply>(acc, "reply");
-      for (const row of replies) {
-        const r = row.value;
-        if (r.status === "waiting" || r.status === "streaming") {
-          pending.push(this.reconcileReply(acc, r.send_operation_id));
-        }
-      }
+      for (const id of this.gateway.store.pendingReplies(acc)) pending.push(this.reconcileReply(acc,id));
     }
     if (pending.length > 0) {
       await Promise.allSettled(pending);
@@ -657,7 +655,7 @@ export class ConversationBridge {
           message_id: record.reply_message_id,
           status: "streaming",
         };
-        this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, streamingReply);
+        if (seq === 1) this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, streamingReply);
 
         this.gateway.emitEvent(record.account_id, "message.delta", {
           ...(record.bee_id ? { bee_id: record.bee_id } : {}),
