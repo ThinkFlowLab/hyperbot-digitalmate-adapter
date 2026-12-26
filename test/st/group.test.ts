@@ -145,6 +145,8 @@ test("native handoff survives restart without another send or importing private 
   await new Promise((resolve) => setImmediate(resolve));
   await b.bridge.reconcilePendingReplies("a");
   assert.equal(b.store.pendingTurns("a").length, 0);
+  const {items}=await b.rpc("activity.list",{bee_id:"reviewer"});
+  assert.deepEqual(items.map((item:any)=>[item.role,item.kind]),[["bee","report"],["beebou","dispatch"]]);
   assert.equal(
     b.store.getObject("a", "task", "task-child")!.value.status,
     "succeeded",

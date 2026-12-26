@@ -24,6 +24,9 @@ test("Home, direct Bot chat and cursor isolation", async (t) => {
     ["user", "bee", "user", "bee"],
   );
   assert.ok(log[0].operation_id);
+  const items = (await a.rpc("activity.list", bee)).items;
+  assert.deepEqual(items.map((item:any) => "bee-conversation:" + item.activity_id).reverse(),
+    log.map((m:any)=>m.message_id));
   const main = (await a.rpc("message.list", {})).messages;
   assert.deepEqual(
     main.map((m: any) => m.author),
