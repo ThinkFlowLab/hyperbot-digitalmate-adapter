@@ -1,3 +1,8 @@
+import { Hmc1ProtocolError } from "../hmc1/validation.js";
+
+export const maxUploadBytes = 8 * 1024 * 1024;
+export interface OutputFile {id: string; runId: string; name: string; mediaType: string; size: number}
+
 export interface HyperbotRun {
   id: string;
   botId?: string;
@@ -226,6 +231,7 @@ export class HyperbotClient {
     bytes: Buffer | Uint8Array;
     idempotencyKey: string;
   }): Promise<{ id: string; name?: string; mediaType?: string; size?: number }> {
+    if (input.bytes.byteLength > maxUploadBytes) throw new Hmc1ProtocolError("TOO_LARGE", "Attachment exceeds 8 MiB");
     const res = await this.fetchImpl(`${this.apiUrl}/v1/artifacts/uploads`, {
       method: "POST",
       headers: this.headers({
@@ -237,9 +243,40 @@ export class HyperbotClient {
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
+      if (res.status === 413) throw new Hmc1ProtocolError("TOO_LARGE", "Attachment exceeds upstream upload limit");
       throw new Error(`Hyperbot POST /v1/artifacts/uploads failed (${res.status}): ${text}`);
     }
     return (await res.json()) as { id: string; name?: string; mediaType?: string; size?: number };
+  }
+
+  async listOutputs(runId: string, signal: AbortSignal): Promise<OutputFile[]> {
+    const res = await this.fetchImpl(this.apiUrl + "/v1/runs/" + encodeURIComponent(runId) + "/artifacts",
+      { headers: this.headers(), signal });
+    if (!res.ok) return [];
+    const items = await res.json() as OutputFile[];
+    return items.filter(file => file.runId === runId && file.size >= 0 && file.size <= maxUploadBytes);
+  }
+
+  async downloadOutput(file: OutputFile, signal: AbortSignal): Promise<Buffer> {
+    const res = await this.fetchImpl(this.apiUrl + "/v1/artifacts/" + encodeURIComponent(file.id) + "/download",
+      { headers: this.headers(), signal });
+    if (!res.ok || !res.body) throw new Error("Output unavailable");
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > file.size || total > maxUploadBytes) throw new Error("Invalid output length");
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel();
+    }
+    if (total !== file.size) throw new Error("Incomplete output");
+    return Buffer.concat(chunks);
   }
 
   async sendMessage(
