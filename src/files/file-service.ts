@@ -1,3 +1,4 @@
+import { maxUploadBytes, type OutputFile } from "../hyperbot/client.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,7 +50,10 @@ interface PendingTransfer {
 }
 
 const MAX_CHUNK_BYTES = 65_536;
-const MAX_HTTP_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB
+const MAX_HTTP_UPLOAD_BYTES = maxUploadBytes + 64 * 1024; // multipart framing
+function checkSize(size: number): void {
+  if (size > maxUploadBytes) throw new Hmc1ProtocolError("TOO_LARGE", "Attachments must be at most 8 MiB");
+}
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 const BEGIN_KEYS = new Set(["operation_id", "name", "media_type", "size_bytes", "sha256"]);
@@ -180,6 +184,16 @@ export class FileService {
     };
   }
 
+  importOutput(accountId: string, file: OutputFile, bytes: Buffer) {
+    const operationId = "output-" + crypto.createHash("sha256").update(JSON.stringify([file.runId,file.id])).digest("hex");
+    const {receipt} = this.createFile(accountId, {
+      operationId, name:file.name, mediaType:file.mediaType, bytes, editable:false,
+    });
+    if (receipt.status !== "accepted") throw new Error("Output is not committed");
+    const {file_id,version} = receipt.effect.file as FileInfo;
+    return {file_id,version};
+  }
+
   createFile(
     accountId: string,
     input: {
@@ -191,6 +205,7 @@ export class FileService {
       deliveredAtMs?: number | null;
     },
   ): { receipt: Receipt; replayed: boolean } {
+    checkSize(input.bytes.length);
     const sha256 = crypto.createHash("sha256").update(input.bytes).digest("hex");
     const safeName = sanitizeFilename(input.name);
     const begin = this.store.beginOperation(accountId, input.operationId, "file.upload", {
@@ -262,6 +277,7 @@ export class FileService {
     if (!isSafePathSegment(input.fileId)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid file_id");
     }
+    checkSize(input.bytes.length);
     const sha256 = crypto.createHash("sha256").update(input.bytes).digest("hex");
     const cleanMatch = input.ifMatch.replace(/^W\//i, "").replace(/^"|"$/g, "");
 
@@ -286,6 +302,7 @@ export class FileService {
     if (!existing) {
       throw new Hmc1ProtocolError("NOT_FOUND", `File ${input.fileId} not found`);
     }
+    if (!existing.editable) throw new Hmc1ProtocolError("FORBIDDEN", "Read-only output");
     if (existing.version !== cleanMatch) {
       throw new Hmc1ProtocolError("STALE_TARGET", `If-Match "${cleanMatch}" does not match current version "${existing.version}"`);
     }
@@ -483,7 +500,7 @@ export class FileService {
     } catch (err) {
       if (err instanceof Hmc1ProtocolError) {
         const status =
-          err.fault.code === "NOT_FOUND"
+          err.fault.code === "FORBIDDEN" ? 403 : err.fault.code === "NOT_FOUND"
             ? 404
             : err.fault.code === "CONFLICT"
               ? 409
@@ -518,6 +535,7 @@ export class FileService {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "sha256 must be a 64-char lowercase hex string");
     }
 
+    checkSize(params.size_bytes);
     // One upload per connection; a new begin replaces any unfinished one.
     this.activeTransfers.set(session, {
       operationId: params.operation_id,

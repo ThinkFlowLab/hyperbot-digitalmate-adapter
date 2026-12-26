@@ -46,6 +46,7 @@ const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
 const FILE_REF_KEYS = new Set(["file_id", "version"]);
 
 export interface MessageFileResolver {
+  importOutput?(account: string, file: import("../hyperbot/client.js").OutputFile, bytes: Buffer): FileRef;
   getFileInfo(accountId: string, fileId: string, version?: string): { name: string; version: string };
   getVersionBytes(
     accountId: string,
@@ -340,11 +341,49 @@ export class ConversationBridge {
     }
   }
 
+  private readonly closing = new AbortController();
+  private readonly publishing = new Map<string, Promise<void>>();
+
+  private async collectOutputs(record: RequestRecord): Promise<FileRef[]> {
+    const signal = AbortSignal.any([this.closing.signal, AbortSignal.timeout(3000)]);
+    const refs: FileRef[] = [];
+    const files = await this.hyperbot.listOutputs(record.run_id,signal).catch(() => []);
+    for (const file of files) {
+      if (signal.aborted) break;
+      try {
+        const bytes = await this.hyperbot.downloadOutput(file,signal);
+        if (!signal.aborted && this.fileResolver?.importOutput) {
+          refs.push(this.fileResolver.importOutput(record.account_id,file,bytes));
+        }
+      } catch {
+        // A missing artifact must not hide a successful text reply.
+      }
+    }
+    return refs;
+  }
+
   private finalizeProjection(
+    record: RequestRecord, outcome: "completed" | "failed" | "cancelled", errorMsg?: string, finalOutput?: string,
+  ): Promise<void> {
+    const active = this.publishing.get(record.run_id);
+    if (active) return active;
+    if (outcome !== "completed" || !this.fileResolver?.importOutput) {
+      this.publish(record,outcome,errorMsg,finalOutput);
+      return Promise.resolve();
+    }
+    const work = this.collectOutputs(record).then(files => {
+      if (!this.closing.signal.aborted) this.publish(record,outcome,errorMsg,finalOutput,files);
+    }).finally(() => this.publishing.delete(record.run_id));
+    this.publishing.set(record.run_id, work);
+    return work;
+  }
+
+  private publish(
     record: RequestRecord,
     outcome: "completed" | "failed" | "cancelled",
     errorMsg?: string,
     finalOutput?: string,
+    files: FileRef[] = [],
   ): void {
     const store = this.gateway.store;
     const current = store.getObject<Reply>(record.account_id, "reply", record.send_operation_id);
@@ -362,7 +401,7 @@ export class ConversationBridge {
           author: record.bee_id ? "bee" : "beebou",
           ...(record.bee_id ? { author_bee_id: record.bee_id } : {}),
           text: resolvedText,
-          files: [],
+          files,
           created_at: nowIso,
           reply_to: record.source_message_id,
           task_id: record.task_id,
@@ -492,7 +531,7 @@ export class ConversationBridge {
         const run = await this.hyperbot.getRun(runId);
         if (run.attempt !== undefined) record.attempt = run.attempt;
         if (run.state === "succeeded" || run.state === "completed") {
-          this.finalizeProjection(record, "completed", undefined, run.output ?? "");
+          await this.finalizeProjection(record, "completed", undefined, run.output ?? "");
         } else if (run.state === "failed") {
           this.finalizeProjection(record, "failed", run.error);
         } else if (run.state === "cancelled" || run.state === "interrupted") {
@@ -553,7 +592,8 @@ export class ConversationBridge {
       finalized = true;
       this.activeStreams.delete(record.run_id);
 
-      this.finalizeProjection(record, outcome, errorMsg, finalOutput ?? (draftText || lastNonEmptyDraftText));
+      void this.finalizeProjection(record, outcome, errorMsg, finalOutput ?? (draftText || lastNonEmptyDraftText))
+        .catch(() => { /* Leave waiting for state.sync reconciliation. */ });
     };
 
     const handleEvent = (ev: HyperbotRunEvent): void => {
@@ -1051,6 +1091,7 @@ export class ConversationBridge {
   }
 
   close(): void {
+    this.closing.abort();
     for (const controller of this.activeStreams.values()) {
       controller.abort();
     }
