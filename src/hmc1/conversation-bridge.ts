@@ -1094,19 +1094,39 @@ export class ConversationBridge {
     if (begin.kind === "conflict") throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
     if (begin.kind === "replay") return begin.receipt;
 
-    const clearedIds: string[] = [];
-    const skippedIds: string[] = [];
-    const terminalStatuses = new Set(["succeeded", "failed", "stopped"]);
+    if (new Set(taskIds).size !== taskIds.length)
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "task_ids must be distinct");
 
-    for (const taskId of taskIds) {
-      const row = this.gateway.store.getObject<Task>(session.accountId, "task", taskId);
-      if (!row || row.deleted || !terminalStatuses.has(row.value.status)) {
-        skippedIds.push(taskId);
-      } else {
-        this.gateway.store.deleteObject(session.accountId, "task", taskId);
-        this.directory.updateStatus(session.accountId, row.value.bee_id);
-        clearedIds.push(taskId);
+    // Validate the entire batch before clearing any part of a conversation.
+    // Unknown, already cleared and other-account targets are indistinguishable.
+    const store = this.gateway.store;
+    const account = session.accountId;
+    const cleared = new Set<string>();
+    const skippedIds: string[] = [];
+    const owners = new Set<string>();
+    for (const id of taskIds) {
+      const row = store.getObject<Task>(account, "task", id);
+      if (!row || row.deleted)
+        throw new Hmc1ProtocolError("NOT_FOUND", "Unknown task");
+      if (["succeeded", "failed", "stopped"].includes(row.value.status)) {
+        cleared.add(id);
+        owners.add(row.value.bee_id);
+      } else skippedIds.push(id);
+    }
+
+    const clearedIds = [...cleared];
+    if (cleared.size) {
+      for (const id of cleared) store.deleteObject(account, "task", id);
+      // A shared source message or Bot is not evidence that an item belongs
+      // to this task. Home and private chat messages retain their own lifecycle.
+      for (const kind of ["activity", "interaction", "notification"] as const) {
+        for (const row of store.listObjects(account, kind)) {
+          const id = row.value.task_id;
+          if (typeof id === "string" && cleared.has(id))
+            store.deleteObject(account, kind, row.objectId);
+        }
       }
+      for (const bot of owners) this.directory.updateStatus(account, bot);
     }
 
     const receipt: Receipt = {
