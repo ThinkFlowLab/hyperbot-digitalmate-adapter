@@ -166,3 +166,25 @@ test("upgrade untouched factory profile once and preserve edited profiles", asyn
     assert.equal(writes,version === 1 ? 1 : 0);
   }
 });
+
+test("only replace the original automatic Home instructions, preserving edits and grants", async () => {
+  const prior = "Answer simple requests directly. For complex multi-step work or independent review, use delegate once with the best matching specialist. Use an auto- capability if no current teammate fits. Never expose internal IDs or claim to have delegated without calling the tool.";
+  for (const [version, instructions, changed] of [[1,prior,true],[2,prior,false],[1,"custom",false]] as const) {
+    const home = {name:"Hyperbot", id:"home", profileVersion:version, instructions};
+    let writes = 0;
+    const client = new HyperbotClient({apiUrl:"http://local", fetchImpl:async (url, init) => {
+      if (String(url).endsWith("/capabilities")) return Response.json({features:["automatic-teams"]});
+      if (init?.method === "GET") return Response.json([home]);
+      assert.equal(init?.method,"PATCH");
+      const body = JSON.parse(String(init.body));
+      assert.deepEqual(Object.keys(body).sort(), ["expectedVersion","instructions"]);
+      assert.equal(body.expectedVersion,1);
+      assert.match(body.instructions,/project/);
+      assert.doesNotMatch(body.instructions,/auto-/);
+      writes++;
+      return Response.json(home);
+    }});
+    assert.equal(await client.resolveBotId(), "home");
+    assert.equal(writes, Number(changed));
+  }
+});
