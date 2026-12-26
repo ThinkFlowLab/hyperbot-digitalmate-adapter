@@ -1,3 +1,4 @@
+import { notifyReply } from "./notifications.js";
 import {
   TERMINAL_RUN_STATES,
   type HyperbotClient,
@@ -186,6 +187,7 @@ export class GroupObserver {
             : { author_bee_id: m.authorId, task_id: "task-" + m.runId }),
         };
         store.upsertObject(a, "message", m.id, msg);
+        if (!direct || (terminal && !others.length && outcome === "completed")) notifyReply(store, a, msg);
         if (!direct)
           this.directory.add(
             a,

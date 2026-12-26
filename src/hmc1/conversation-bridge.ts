@@ -1,3 +1,4 @@
+import { notifyReply, registerNotifications } from "./notifications.js";
 import { GroupObserver } from "./group-observer.js";
 import { BotDirectory, HISTORY_PREFIX } from "./bot-directory.js";
 import crypto from "node:crypto";
@@ -94,6 +95,7 @@ export class ConversationBridge {
       (account,info)=>this.onRunCompleted?.(account,info),
       account=>this.interactionBridge?.syncInbox(account));
 
+    registerNotifications(gateway);
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
     gateway.registerMethod("message.list", (p, s) => this.handleMessageList(p, s));
     gateway.registerMethod("activity.list", (p, s) => this.handleActivityList(p, s));
@@ -423,6 +425,7 @@ export class ConversationBridge {
     const current = store.getObject<Reply>(record.account_id, "reply", record.send_operation_id);
     if (!current || current.deleted || !["waiting", "streaming"].includes(current.value.status)) return;
     store.transaction(() => {
+      let published: Message | undefined;
       const resolvedText = finalOutput ?? "";
       const nowIso = new Date().toISOString();
 
@@ -441,6 +444,7 @@ export class ConversationBridge {
           task_id: record.task_id,
         };
         this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
+        published = assistantMsg;
         this.directory.add(record.account_id,assistantMsg,record.task_id,"report");
       }
 
@@ -480,6 +484,7 @@ export class ConversationBridge {
           ...(outcome === "failed" ? { failure: errorMsg ?? "Run failed" } : {}),
         };
         this.directory.saveTask(record.account_id, updatedTask);
+        if (published) notifyReply(store, record.account_id, published);
       }
 
       const ctx = this.ensureContext(record.account_id, record.bee_id);
@@ -1054,7 +1059,10 @@ export class ConversationBridge {
       }
     }
     for (let i = 0; i <= targetIdx; i++) {
-      this.gateway.store.deleteObject(session.accountId, "message", msgs[i]!.objectId);
+      const id = msgs[i]!.objectId;
+      this.gateway.store.deleteObject(session.accountId, "message", id);
+      const notice = this.gateway.store.getObject(session.accountId, "notification", id);
+      if (notice && !notice.deleted) this.gateway.store.deleteObject(session.accountId, "notification", id);
     }
 
     const nextGen = ctx.generation + 1;
@@ -1121,7 +1129,8 @@ export class ConversationBridge {
       // to this task. Home and private chat messages retain their own lifecycle.
       for (const kind of ["activity", "interaction", "notification"] as const) {
         for (const row of store.listObjects(account, kind)) {
-          const id = row.value.task_id;
+          const target = row.value.target as {kind?:string; id?:string} | undefined;
+          const id = kind === "notification" && target?.kind === "task" ? target.id : row.value.task_id;
           if (typeof id === "string" && cleared.has(id))
             store.deleteObject(account, kind, row.objectId);
         }
