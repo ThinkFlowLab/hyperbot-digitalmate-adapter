@@ -94,7 +94,7 @@ export class Hmc1Gateway {
         if (error instanceof Hmc1ProtocolError && isLowercaseUuidV4(id) &&
             error.fault.code !== "UNAVAILABLE" && error.fault.code !== "CONFLICT" &&
             (this.store.getOperation(session.accountId, id)?.status === "pending" ||
-              method === "history.clear" || method === "context.reset")) {
+              method === "history.clear" || method === "context.reset" || method === "task.clear")) {
           const op = this.store.beginOperation(session.accountId, id, method, params);
           if (op.kind !== "conflict" && op.receipt.status === "pending") {
             this.store.saveOperationReceipt(session.accountId, {

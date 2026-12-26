@@ -385,14 +385,19 @@ test("reply.stop, task.control (steer, stop, UNSUPPORTED), context.reset, histor
     const terminalEv = await client.waitForEvent("reply.terminal", (d) => d.send_operation_id === sendOpId);
     assert.equal((terminalEv.data as Record<string, unknown>).outcome_kind, "cancelled");
 
-    // task.clear clears terminal task-run-2 and skips unknown task
-    const clearTasksRes = await client.rpc("task.clear", {
+    // An invisible target rejects the entire batch. A valid retry still finds the terminal task.
+    const invalid = await client.rpc("task.clear", {
       operation_id: crypto.randomUUID(),
       task_ids: ["task-run-2", "task-missing"],
     });
+    assert.equal((invalid.error as Record<string, unknown>).code, "NOT_FOUND");
+    const clearTasksRes = await client.rpc("task.clear", {
+      operation_id: crypto.randomUUID(),
+      task_ids: ["task-run-2"],
+    });
     const clearEffect = (clearTasksRes.result as { effect: { cleared_ids: string[]; skipped_ids: string[] } }).effect;
     assert.deepEqual(clearEffect.cleared_ids, ["task-run-2"]);
-    assert.deepEqual(clearEffect.skipped_ids, ["task-missing"]);
+    assert.deepEqual(clearEffect.skipped_ids, []);
 
     // context.reset rejects stale generation and succeeds with current generation (1 -> 2)
     const staleReset = await client.rpc("context.reset", {
