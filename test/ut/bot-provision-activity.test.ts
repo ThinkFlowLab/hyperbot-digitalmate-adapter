@@ -112,3 +112,77 @@ test("[ST] Adapter handles HM-C1 activity.list over WebSocket", async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("[UT] Issue #33: HyperbotClient enables disabled bot tools on auto-provisioned and existing default bots", async () => {
+  const bots: Array<{ id: string; name: string }> = [];
+  const toolState: Record<string, boolean> = {
+    get_utc_time: false,
+    ask_user: false,
+    save_text_artifact: true,
+    schedule_follow_up: false,
+  };
+  const putCalls: Array<{ botId: string; name: string; enabled: boolean }> = [];
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+
+    if (req.method === "GET" && req.url === "/v1/bots") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(bots));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/bots") {
+      const bot = { id: "bot-beebou-tools", name: body.name };
+      bots.push(bot);
+      res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify(bot));
+      return;
+    }
+    const listMatch = req.url?.match(/^\/v1\/bots\/([^/]+)\/tools$/);
+    if (req.method === "GET" && listMatch) {
+      const payload = Object.entries(toolState).map(([name, enabled]) => ({ name, enabled }));
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(payload));
+      return;
+    }
+    const putMatch = req.url?.match(/^\/v1\/bots\/([^/]+)\/tools\/([^/]+)$/);
+    if (req.method === "PUT" && putMatch) {
+      const [, botId, toolName] = putMatch;
+      toolState[toolName!] = Boolean(body.enabled);
+      putCalls.push({ botId: botId!, name: toolName!, enabled: Boolean(body.enabled) });
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    // 1. Fresh sandbox: auto-provisions Beebou and enables all disabled tools (skips already-enabled ones)
+    const client1 = new HyperbotClient({ apiUrl: `http://127.0.0.1:${port}`, defaultBotId: "default" });
+    const botId = await client1.resolveBotId();
+    assert.equal(botId, "bot-beebou-tools");
+    assert.deepEqual(
+      putCalls.map((c) => c.name).sort(),
+      ["ask_user", "get_utc_time", "schedule_follow_up"],
+    );
+    assert.equal(toolState.get_utc_time, true);
+    assert.equal(toolState.ask_user, true);
+    assert.equal(toolState.save_text_artifact, true);
+    assert.equal(toolState.schedule_follow_up, true);
+
+    // 2. Subsequent resolveBotId is cached and makes no extra PUT calls
+    await client1.resolveBotId();
+    assert.equal(putCalls.length, 3);
+
+    // 3. New client instance seeing an existing bot with a newly disabled tool re-enables it
+    toolState.ask_user = false;
+    const client2 = new HyperbotClient({ apiUrl: `http://127.0.0.1:${port}`, defaultBotId: "default" });
+    await client2.resolveBotId();
+    assert.equal(toolState.ask_user, true);
+    assert.equal(putCalls.length, 4);
+    assert.equal(putCalls[3]?.name, "ask_user");
+  } finally {
+    server.close();
+  }
+});
