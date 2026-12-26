@@ -113,6 +113,9 @@ test("native team keeps simple answers task-free, rotates on reset and rejects m
     await a.send({ operation_id });
     const reply = await a.rpc("reply.get", { send_operation_id: operation_id });
     assert.equal(reply.message_id, "answer" + i);
+    const notice = a.store.getObject("a","notification",reply.message_id);
+    assert.deepEqual(notice?.value.target, {kind:"home"});
+    assert.equal(notice?.value.state,"new");
     assert.equal(a.store.listObjects("a", "task").length, 0);
     assert.equal(
       a.store.getObject("a", "message", reply.message_id)?.value.author,
@@ -153,6 +156,10 @@ test("native handoff survives restart without another send or importing private 
   await new Promise((resolve) => setImmediate(resolve));
   await b.bridge.reconcilePendingReplies("a");
   assert.equal(b.store.pendingTurns("a").length, 0);
+  const notices = b.store.listObjects("a", "notification");
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0]?.value.target, {kind:"task", id:"task-child"});
+  assert.equal(notices[0]?.value.text, "public");
   const {items}=await b.rpc("activity.list",{bee_id:"reviewer"});
   assert.deepEqual(items.map((item:any)=>[item.role,item.kind]),[["bee","report"],["beebou","dispatch"]]);
   assert.equal(

@@ -70,6 +70,7 @@ export class Hmc1Gateway {
       "file_transfer",
       "file_edit",
       "harmony_push",
+      "notifications",
       "connections",
       "device",
       "device.calendar.read",

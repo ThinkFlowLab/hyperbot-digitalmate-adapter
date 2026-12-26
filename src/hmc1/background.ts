@@ -1,3 +1,4 @@
+import { notifyReply } from "./notifications.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HyperbotClient, HyperbotRunEvent } from "../hyperbot/client.js";
 import { TERMINAL_RUN_STATES } from "../hyperbot/client.js";
@@ -196,6 +197,7 @@ export class BackgroundFeed {
         };
         store.upsertObject(a, "message", id, msg);
         this.directory.add(a, msg, taskId, "report");
+        notifyReply(store, a, msg);
         notify = true;
       }
       advance();
