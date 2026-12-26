@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { HyperbotActionRequest, HyperbotClient } from "../hyperbot/client.js";
 import type { Hmc1Gateway, Hmc1Session } from "./transport.js";
-import type { Receipt } from "./types.js";
+import type { Task,Message,Receipt } from "./types.js";
 import {
   assertNoUnknownKeys,
   Hmc1ProtocolError,
@@ -83,7 +83,7 @@ export function mapActionToInteraction(
   }
 
   if (action.kind === "clarification") {
-    const text = action.question ?? action.prompt ?? "Additional input requested";
+    const text = action.question ?? action.prompt ?? (typeof action.parameters?.question==="string"?action.parameters.question:"Additional input requested");
     const rawOptions = Array.isArray(action.options) ? action.options : [];
     if (rawOptions.length > 0) {
       const options: InteractionOption[] = rawOptions.map((opt, idx) =>
@@ -172,8 +172,15 @@ export class InteractionBridge {
     meta?: { sourceMessageId?: string; beeId?: string },
   ): { card: InteractionCard; revision: number } {
     const prev = this.gateway.store.getObject<InteractionCard>(accountId, "interaction", action.id);
-    this.actionKinds.set(action.id, action);
+    if (action.kind==="clarification" && action.toolName==="ask_user") {
+      const options=action.parameters?.options;
+      action={...action,allowOther:action.allowOther??(action.parameters?.allowOther!==false),
+        options: action.options ?? (Array.isArray(options) && options.every(o=>typeof o==="string")?options:undefined)};
+    }
+    this.actionKinds.set(JSON.stringify([accountId,action.id]), action);
     const card = mapActionToInteraction(action, meta);
+    if(prev && !prev.deleted && (JSON.stringify(prev.value)===JSON.stringify(card) ||
+        (prev.value.status!=="open" && card.status==="open")))return {card:prev.value,revision:prev.revision};
     const { revision } = this.gateway.store.upsertObject(accountId, "interaction", action.id, card);
     this.gateway.emitStateChanged(accountId);
 
@@ -183,11 +190,24 @@ export class InteractionBridge {
     return { card, revision };
   }
 
+  private closed=false;
+  close(){this.closed=true;}
+
   async syncInbox(accountId: string): Promise<InteractionCard[]> {
     const { items } = await this.hyperbot.listActionsInbox();
     const cards: InteractionCard[] = [];
+    if (this.closed) return cards;
+    const store=this.gateway.store;
     for (const action of items) {
-      const { card } = this.ingestAction(accountId, action);
+      const row=store.getObject<Task>(accountId,"task","task-"+action.runId);
+      const turn=store.pendingTurns(accountId).find(t=>t.root===action.runId);
+      if(row?.deleted || (!row && !turn))continue;
+      if(action.botId && action.botId!==(row?.value.bee_id??turn?.home))continue;
+      const source=row?.value.source_message_id??turn!.source;
+      const message=store.getObject<Message>(accountId,"message",source);
+      if(message?.deleted || (!message && !row))continue;
+      const beeId=message?.value.bee_id ?? (row?.value.bee_id===store.homeBot()?undefined:row?.value.bee_id);
+      const { card } = this.ingestAction(accountId, action,{sourceMessageId:source,beeId});
       cards.push(card);
     }
     return cards;
@@ -238,7 +258,10 @@ export class InteractionBridge {
       );
     }
 
-    const rawAction = this.actionKinds.get(interactionId);
+    const actionKey=JSON.stringify([session.accountId,interactionId]);
+    if(!this.actionKinds.has(actionKey))await this.syncInbox(session.accountId);
+    const rawAction = this.actionKinds.get(actionKey);
+    if(!rawAction)throw new Hmc1ProtocolError("INTERACTION_CLOSED","Action is no longer available");
     if (rawAction?.kind === "takeover") {
       const fault = {
         code: "UNSUPPORTED" as const,

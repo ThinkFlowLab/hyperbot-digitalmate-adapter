@@ -12,6 +12,7 @@ import { HyperbotUpstream } from "./hyperbot-process.js";
 import { AdapterStore } from "./store/sqlite-store.js";
 import { Hmc1Gateway } from "./hmc1/transport.js";
 import { HyperbotClient } from "./hyperbot/client.js";
+import { BackgroundFeed } from "./hmc1/background.js";
 import { ConversationBridge } from "./hmc1/conversation-bridge.js";
 import { FileService } from "./files/file-service.js";
 import { InteractionBridge } from "./hmc1/interaction-bridge.js";
@@ -115,6 +116,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       config,
       upstream,
       onRenewalError: (err) => {
+        background.stop();
         const account = activation.getSnapshot().accountId;
         if (account && err instanceof ActivationAuthError) gateway.revokeAccount(account);
         else gateway.closeAll(1013, "credential_unavailable");
@@ -163,7 +165,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
     },
   });
   bridge.setInteractionBridge(interactionBridge);
-  bridge.setOnRunCompleted((accountId, info) => {
+  const completed: Parameters<ConversationBridge["setOnRunCompleted"]>[0] = (accountId, info) => {
     if (info.outcome === "completed") {
       void pushService.sendPush(accountId, {
         dedupKey: `run_completed:${info.runId}`,
@@ -173,7 +175,11 @@ export function createAdapterServer(options: AdapterServerOptions): {
         target: info.taskId ? { kind: "task", id: info.taskId } : {kind:"home"},
       });
     }
-  });
+  };
+  bridge.setOnRunCompleted(completed);
+  const background = new BackgroundFeed(gateway,hyperbotClient,interactionBridge,bridge.directory,
+    (account_id,run_id)=>bridge.collectOutputs({account_id,run_id}),
+    (account,runId,messageId)=>completed(account,{runId,messageId,taskId:"task-"+runId,outcome:"completed"}));
   const connectorBridge = new ConnectorBridge({
     gateway,
     enabledProviders: config.enabledConnectorProviders,
@@ -266,6 +272,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
         wss.handleUpgrade(req, socket, head, (ws) => {
           wss.emit("connection", ws, req);
           gateway.attachSocket(ws, ctx.accountId);
+          background.start(ctx.accountId);
           void bridge.reconcilePendingReplies(ctx.accountId).catch(() => {});
           options.onWebSocketConnection?.(ws, req, ctx);
         });
@@ -293,6 +300,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
 
     if (!config.twoStageActivation) {
       await activation.activateStatic();
+      background.start("local-dev");
       void bridge.reconcilePendingReplies().catch(() => {});
     }
 
@@ -301,6 +309,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
 
     let draining: Promise<void> | undefined;
     const close = (): Promise<void> => draining ??= (async () => {
+      background.stop();
+      interactionBridge.close();
       bridge.close();
       activation.close();
       gateway.closeAll(1012, "service_restart");
