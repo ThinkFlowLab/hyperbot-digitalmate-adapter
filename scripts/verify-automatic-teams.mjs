@@ -29,17 +29,25 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
     modelCatalog: { async list() { return {defaultModelId:"fixture", models:[{id:"fixture"}]}; } },
     runtime: {
       async resume() { throw Error("Unexpected tool rejection"); },
-      async execute({ runId, tools, input }) {
-        const ids = tools?.find(t => t.name === "delegate")?.parameters.properties.bot_id.enum;
-        if (ids && (input === "check" || input === "draft")) {
-          const capability = input === "check" ? "auto-statistics" : "auto-writing";
-          const bot_id = ids.includes(capability) ? capability : ids.find(id => !id.startsWith("auto-"));
+      async execute({runId, tools, input, history}) {
+        const fields = tools?.find(t => t.name === "delegate")?.parameters.properties;
+        if (fields && ["check", "draft", "switch", "return"].includes(input)) {
+          assert.ok(fields.role && fields.project);
+          const draft = input === "draft";
+          const role = draft
+            ? {name:"Museum curator", description:"Exhibit design", instructions:"Design exhibitions.", capabilities:["exhibit design"]}
+            : {name:"Textile conservator", description:"Fabric care", instructions:"Assess fibers.", capabilities:["fiber analysis"]};
+          const bot_id = draft ? "new" : fields.bot_id.enum.find(id => id !== "new") ?? "new";
+          const project = input === "switch" ? "Tapestry" : draft ? "Exhibition" : "Silk";
           return { protocol: 1, runId, continuation: "handoff", tools: [{
             name: "delegate", callId: "call", interruptId: "call",
-            parameters: { bot_id, instruction: input === "check" ? "calculate" : "compose", summary: "internal-only", artifact_ids: [] },
+            parameters: { bot_id, ...(bot_id === "new" && {role}), project, instruction:"work:" + input,
+              summary:"internal-only", artifact_ids:[] },
           }] };
         }
-        return { protocol: 1, runId, output: input === "private" ? "private reply" : ids ? "simple" : input === "compose" ? "drafted" : "verified" };
+        const output = input === "private" ? "private reply" : fields ? "simple"
+          : input === "work:draft" ? "drafted" : history.length ? "continued " + history.map(h => h.input).join() : "verified";
+        return { protocol: 1, runId, output };
       },
     },
   });
@@ -106,13 +114,15 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   assert.ok(specialist);
   const other = {bee_id:specialist};
   assert.deepEqual(await history(other), []);
-  const second = await send("check", "bee", "verified");
+  const second = await send("switch", "bee", "verified");
   assert.equal(second.author_bee_id, specialist);
   assert.notEqual(first.task_id, second.task_id);
   assert.equal((await client.listGroups()).length, 1);
 
   await stop();
   await start();
+  const resumed = await send("return", "bee", "continued work:check");
+  assert.equal(resumed.author_bee_id, specialist);
   await rpc("context.reset", {operation_id:randomUUID(), expected_generation:1});
   const third = await send("check", "bee", "verified");
   assert.equal(third.author_bee_id, specialist);
@@ -124,8 +134,8 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
     assert.ok(members.some(m => m.kind === "bot" && m.id === specialist));
   }
   const {items} = await rpc("activity.list", other);
-  assert.equal(items.filter(item => item.kind === "dispatch").length, 3);
-  assert.equal(items.filter(item => item.kind === "report").length, 3);
+  assert.equal(items.filter(item => item.kind === "dispatch").length, 4);
+  assert.equal(items.filter(item => item.kind === "report").length, 4);
   const home = await history();
   await send("private", "bee", "private reply", other);
   assert.deepEqual(await history(), home);
@@ -135,8 +145,8 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   assert.notEqual(draft.author_bee_id, specialist);
   const bots = await client.listBots();
   assert.equal(bots.length, 3);
-  assert.equal(bots.find(b => b.id === specialist)?.name, "Statistics");
-  assert.equal(bots.find(b => b.id === draft.author_bee_id)?.name, "Writing");
+  assert.equal(bots.find(b => b.id === specialist)?.name, "Textile conservator");
+  assert.equal(bots.find(b => b.id === draft.author_bee_id)?.name, "Museum curator");
   assert.equal((await client.listGroups()).length, 2);
   assert.deepEqual((await history(other)).map(m => m.text), ["private", "private reply"]);
 });

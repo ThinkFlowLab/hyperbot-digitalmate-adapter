@@ -56,7 +56,7 @@ Other owned Bots are available for private conversations. Each account, target, 
 
 Use a single-owner sandbox. The adapter starts its managed Hyperbot child with the application profile by default. An explicit HYPERBOT_PROFILE takes precedence. For external servers, enable the application profile and check that /v1/capabilities includes automatic-teams. Older servers and profiles without the capability retain private Home. Restart the adapter after changing profiles.
 
-No Bot IDs are configured. Each Home generation opens an idempotent automatic group with Home as the only initial Bot. On first upgrade the group starts fresh and existing mobile history stays visible. New Home instructions encourage direct answers for simple requests and native delegation for complex work. Existing customized prompts are preserved. Hyperbot selects, provisions and reuses owned specialists. Each delegated specialist joins the shared Home group and can access its shared history. The adapter checks membership before sending and refreshes the Bot directory on delegation.
+No Bot IDs are configured. Each Home generation opens an idempotent automatic group with Home as the only initial Bot. On first upgrade the group starts fresh and existing mobile history stays visible. New Home instructions encourage direct answers for simple requests and native delegation for complex work. Existing customized prompts are preserved. Hyperbot chooses managed roles by purpose, creates them from model-defined instructions and capabilities, and reuses them across projects. The model picks a project label when delegating. The same specialist can switch between independent native sessions within one Home generation. Reset keeps its identity and starts fresh sessions. Home can still see the public group history. Only the exact unedited legacy automatic Home prompt is upgraded. Each delegated specialist joins the shared Home group and can access its shared history. The adapter checks membership before sending and refreshes the Bot directory on delegation.
 
 The adapter observes the source message's public group Runs and published replies. A normal Home answer creates no team task. A teammate Run creates a task keyed by its Run ID and linked to the original input. The Home reply ends when work transfers, even when there is no public Home text. A teammate reply is attributed to its Bot ID. Direct messages to that same Bot use a separate private conversation. Private specialists and handoff summaries are never rendered. Pending turns resume from SQLite after restart. The mobile app uses its existing message.send, state.sync, activity.list and message.list methods.
 
@@ -76,6 +76,6 @@ HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:hyperbot
 
 The test starts the Hyperbot HTTP API, SQLite store, SDK and the adapter on ephemeral local ports.
 It sends HM-C1 messages over WebSocket with scripted model decisions, without a model key.
-It checks a task-free direct reply, repeated statistics handoffs, a distinct writing specialist,
+It checks a task-free direct reply, specialist reuse, switching projects and resuming one after restart, a second unrelated role,
 adapter restart, Home generation reset, mobile activity attribution and isolation of private history.
 Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
