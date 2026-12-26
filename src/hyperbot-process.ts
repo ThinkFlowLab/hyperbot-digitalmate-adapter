@@ -101,8 +101,9 @@ export class HyperbotUpstream {
           ...modelEnv,
         },
       });
+      const running = this.child;
       this.child.once("exit", () => {
-        this.child = null;
+        if (this.child === running) this.child = null;
       });
     }
 
@@ -144,8 +145,7 @@ export class HyperbotUpstream {
     await new Promise<void>((resolve) => {
       const killTimer = setTimeout(() => {
         proc.kill("SIGKILL");
-        resolve();
-      }, 5_000);
+      }, 40_000);
       proc.once("exit", () => {
         clearTimeout(killTimer);
         resolve();

@@ -124,9 +124,10 @@ test("Two-stage server transitions /health/ingress (200) -> WS activation -> /he
 
     // Valid activation on /digitalmate/ws -> 101 Switching Protocols + /health/ready=200
     configCenterUnavailable = false;
-    const ok1 = await wsConnect(`ws://127.0.0.1:${running.port}/digitalmate/ws`, {
+    const [ok1,invalid] = await Promise.all([wsConnect(`ws://127.0.0.1:${running.port}/digitalmate/ws`, {
       Authorization: `Bearer ${validToken}`,
-    });
+    }),wsConnect("ws://127.0.0.1:"+running.port+"/digitalmate/ws",{Authorization:"Bearer dm-privacy-v1.other.sig"})]);
+    assert.equal(invalid.statusCode,401);
     assert.ok(ok1.ws);
     ok1.ws.close();
 
@@ -135,6 +136,11 @@ test("Two-stage server transitions /health/ingress (200) -> WS activation -> /he
     const readyJson = (await readyAfter.json()) as Record<string, unknown>;
     assert.equal(readyJson.account_id, "user-harmony-1");
 
+    const files = base+"/mobile/v1/files/missing";
+    assert.equal((await fetch(files)).status,401);
+    assert.equal((await fetch(files,{headers:{authorization:"Bearer dm-privacy-v1.other.sig"}})).status,401);
+    assert.equal((await fetch(files,{headers:{authorization:"Bearer "+validToken}})).status,404);
+    assert.equal(running.activation.getActiveWorkloadToken(),validToken);
     // Alias /mobile/v1/ws also works
     const ok2 = await wsConnect(`ws://127.0.0.1:${running.port}/mobile/v1/ws`, {
       Authorization: `Bearer ${validToken}`,
