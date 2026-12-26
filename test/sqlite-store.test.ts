@@ -129,3 +129,17 @@ test("AdapterStore returns CURSOR_EXPIRED for opaque foreign state.sync cursors"
     store.close();
   }
 });
+
+test("equal revisions cannot reuse cursors across stores or accounts",t=>{
+  const one=new AdapterStore(":memory:");
+  const two=new AdapterStore(":memory:");
+  t.after(()=>{one.close();two.close()});
+  for(const db of [one,two]) for(const account of ["a","b"])
+    db.upsertObject(account,"context","home",{generation:1});
+  const cursor=one.syncState("a",undefined,50).cursor;
+  assert.throws(()=>two.syncState("a",cursor,50),/different account or store/);
+  assert.throws(()=>one.syncState("b",cursor,50),/different account or store/);
+  const old=Buffer.from(JSON.stringify({v:1,rev:1,mode:"delta"})).toString("base64url");
+  assert.throws(()=>one.syncState("a",old,50),/expired/);
+  assert.equal(one.syncState("a",cursor,50).changes.length,0);
+});
