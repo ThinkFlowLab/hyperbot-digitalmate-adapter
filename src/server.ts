@@ -114,6 +114,11 @@ export function createAdapterServer(options: AdapterServerOptions): {
     new ActivationManager({
       config,
       upstream,
+      onRenewalError: (err) => {
+        const account = activation.getSnapshot().accountId;
+        if (account && err instanceof ActivationAuthError) gateway.revokeAccount(account);
+        else gateway.closeAll(1013, "credential_unavailable");
+      },
     });
 
   const store =
@@ -234,7 +239,13 @@ export function createAdapterServer(options: AdapterServerOptions): {
       return;
     }
 
-    const accountId = activation.getSnapshot().accountId ?? "local-dev";
+    let accountId: string;
+    try {
+      accountId = await activation.authorizeHttp(req.headers.authorization);
+    } catch (error) {
+      sendJson(res, error instanceof ActivationAuthError ? 401 : 503, {error:"authorization_failed"});
+      return;
+    }
     if (await fileService.handleHttpRequest(req, res, pathname, accountId)) {
       return;
     }
@@ -287,7 +298,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
     const addr = server.address();
     const actualPort = typeof addr === "object" && addr ? addr.port : config.port;
 
-    const close = async (): Promise<void> => {
+    let draining: Promise<void> | undefined;
+    const close = (): Promise<void> => draining ??= (async () => {
       bridge.close();
       activation.close();
       gateway.closeAll(1012, "service_restart");
@@ -298,7 +310,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       fileService.close();
       store.close();
       await upstream.stop();
-    };
+    })();
 
     return {
       server,

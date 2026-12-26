@@ -4,7 +4,7 @@ import type { HyperbotUpstream, ModelEnvSettings } from "./hyperbot-process.js";
 const PRIVACY_BEARER_RE = /^dm-privacy-v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const PRINTABLE_ASCII_RE = /^[!-~]+$/;
 const MAX_RESPONSE_BYTES = 64 * 1024;
-const DEFAULT_TTL_SECONDS = 300;
+
 
 export class ActivationAuthError extends Error {
   readonly statusCode = 401;
@@ -198,10 +198,9 @@ export class ConfigCenterClient {
       throw new ActivationAuthError("Workload identity binding_id differs from bound scope");
     }
 
-    const expiresAt =
-      typeof data.expires_at === "number" && Number.isInteger(data.expires_at) && data.expires_at > 0
-        ? data.expires_at
-        : this.now() + DEFAULT_TTL_SECONDS;
+    const expiresAt = data.expires_at;
+    if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= this.now())
+      throw new ActivationAuthError("Missing or expired workload credential");
 
     const recoveryExpiresAt =
       typeof data.recovery_expires_at === "number" &&
@@ -276,7 +275,7 @@ export class ConfigCenterClient {
       !PRIVACY_BEARER_RE.test(newToken) ||
       typeof renewExpiresAt !== "number" ||
       !Number.isInteger(renewExpiresAt) ||
-      renewExpiresAt <= 0
+      renewExpiresAt <= this.now()
     ) {
       throw new ActivationTransientError("Invalid response from /v1/identity/renew");
     }
@@ -338,7 +337,8 @@ export class ActivationManager {
   }
 
   get isReady(): boolean {
-    return this.stage === "ready";
+    return this.stage === "ready" && (!this.config.twoStageActivation ||
+      (!!this.activeToken && !!this.boundIdentity && this.boundIdentity.expiresAt > this.now()));
   }
 
   getSnapshot(): ActivationSnapshot {
@@ -355,7 +355,7 @@ export class ActivationManager {
    * Returns current in-memory workload bearer token (never persisted or logged).
    */
   getActiveWorkloadToken(): string | null {
-    return this.activeToken;
+    return this.isReady ? this.activeToken : null;
   }
 
   async activateStatic(): Promise<void> {
@@ -390,6 +390,22 @@ export class ActivationManager {
     }
   }
 
+  private checkLive(identity: VerifiedIdentity): void {
+    if (this.stage === "closed") throw new ActivationTransientError("Adapter is shutting down");
+    if (identity.expiresAt <= this.now() || (this.boundIdentity && identity.tenant !== this.boundIdentity.tenant))
+      throw new ActivationAuthError("Expired credential or tenant mismatch");
+  }
+
+  async authorizeHttp(header: string | undefined) {
+    if (!this.isReady || !this.boundIdentity) throw new ActivationTransientError("Not ready");
+    if (this.config.twoStageActivation) {
+      const identity = await this.configCenter!.identify(extractPrivacyBearer(header), this.boundIdentity);
+      this.checkLive(identity);
+      if (!this.isReady) throw new ActivationTransientError("Not ready");
+    }
+    return this.boundIdentity.userId;
+  }
+
   async authorizeUpgrade(authHeader: string | string[] | undefined): Promise<{ accountId: string }> {
     if (this.stage === "closed") {
       throw new ActivationTransientError("Adapter is shutting down");
@@ -410,6 +426,7 @@ export class ActivationManager {
         workspace: this.boundIdentity.workspace,
         bindingId: this.boundIdentity.bindingId,
       });
+      this.checkLive(verified);
       this.activeToken = token;
       this.boundIdentity = verified;
       this.scheduleRenewal();
@@ -417,8 +434,8 @@ export class ActivationManager {
     }
 
     if (this.inFlight) {
-      const identity = await this.inFlight;
-      return { accountId: identity.userId };
+      await this.inFlight;
+      return this.authorizeUpgrade(authHeader);
     }
 
     this.stage = "activating";
@@ -444,12 +461,14 @@ export class ActivationManager {
       });
       const secret = await this.configCenter.getModelSecret(token, this.config.modelConfigName);
 
+      this.checkLive(identity);
       await this.upstream.configureAndStart({
         apiBase: secret.apiBase,
         apiKey: secret.apiKey,
         model: this.config.staticModel.model,
       });
 
+      this.checkLive(identity);
       this.activeToken = token;
       this.boundIdentity = identity;
       this.modelRevision = secret.revision;
@@ -468,11 +487,14 @@ export class ActivationManager {
     if (!this.configCenter || !this.activeToken || !this.boundIdentity) {
       throw new ActivationTransientError("Cannot renew before activation");
     }
+    const previous = this.boundIdentity;
     const { token, identity } = await this.configCenter.renewIdentity(this.activeToken, {
       userId: this.boundIdentity.userId,
       workspace: this.boundIdentity.workspace,
       bindingId: this.boundIdentity.bindingId,
     });
+    this.checkLive(identity);
+    if (this.boundIdentity !== previous) return this.boundIdentity;
     this.activeToken = token;
     this.boundIdentity = identity;
     this.scheduleRenewal();
@@ -495,7 +517,10 @@ export class ActivationManager {
     this.renewTimer = setTimeout(() => {
       this.renewTimer = null;
       if (this.stage !== "ready") return;
+      const previous = this.boundIdentity;
       void this.renewNow().catch((err: unknown) => {
+        if (this.stage !== "ready" || previous !== this.boundIdentity) return;
+        this.activeToken = null;
         this.onRenewalError?.(err instanceof Error ? err : new Error(String(err)));
       });
     }, secondsUntilRenew * 1000);
