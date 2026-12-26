@@ -265,7 +265,12 @@ export class ConversationBridge {
       const resolvedText = finalOutput !== undefined ? finalOutput : (draftText || lastNonEmptyDraftText);
       const nowIso = new Date().toISOString();
 
-      if (outcome === "completed" || resolvedText.length > 0) {
+      // HM-C1 contract (bringup_projection.py): only COMPLETED projects an assistant
+      // message row and attaches message_id to the terminal reply / reply.terminal.
+      // CANCELLED ("stopped") and FAILED must NOT project a message row — the client
+      // retains the streamed partial draft in the outgoing row alongside "已停止生成" /
+      // partial-stream notes, and a persisted message row causes duplicate cards.
+      if (outcome === "completed") {
         const assistantMsg: Message = {
           ...(record.bee_id ? { bee_id: record.bee_id } : {}),
           message_id: record.reply_message_id,
@@ -290,7 +295,6 @@ export class ConversationBridge {
         const failedReply: Reply = {
           send_operation_id: record.send_operation_id,
           source_message_id: record.source_message_id,
-          message_id: resolvedText.length > 0 ? record.reply_message_id : undefined,
           status: "failed",
           failure,
         };
@@ -301,7 +305,7 @@ export class ConversationBridge {
         const doneReply: Reply = {
           send_operation_id: record.send_operation_id,
           source_message_id: record.source_message_id,
-          ...(outcome === "completed" || resolvedText.length > 0 ? { message_id: record.reply_message_id } : {}),
+          ...(outcome === "completed" ? { message_id: record.reply_message_id } : {}),
           status: outcome === "completed" ? "completed" : "stopped",
         };
         this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, doneReply);
@@ -341,9 +345,7 @@ export class ConversationBridge {
         {
           send_operation_id: record.send_operation_id,
           outcome_kind: outcome,
-          ...(outcome === "completed" || resolvedText.length > 0
-            ? { message_id: record.reply_message_id }
-            : {}),
+          ...(outcome === "completed" ? { message_id: record.reply_message_id } : {}),
         },
         (s) => s.negotiatedFeatures.has("reply_terminal"),
       );

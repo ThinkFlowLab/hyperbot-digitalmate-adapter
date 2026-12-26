@@ -554,3 +554,219 @@ test("Real Hyperbot SSE: delta: null preview-clear + state 'succeeded' and 'inte
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("reply.stop and failed runs after partial stream do not persist assistant message projection (#29)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hb-dm-stop-no-dup-"));
+  let runCounter = 0;
+  let stopSseRes: http.ServerResponse | undefined;
+  let stopRunState = "running";
+
+  const mockHyperbot = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let raw = "";
+    for await (const chunk of req) raw += chunk.toString("utf8");
+    const body = raw ? JSON.parse(raw) : {};
+
+    if (req.method === "GET" && url.pathname === "/health/ready") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ready" }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/bots") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{ id: "bot-1", name: "Beebou" }]));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations") {
+      res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ id: "conv-dup", botId: body.botId }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/conversations/conv-dup/messages") {
+      runCounter++;
+      const runId = `run-dup-${runCounter}`;
+      res.writeHead(201, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          message: { id: `u-dup-${runCounter}`, conversationId: "conv-dup", text: body.input },
+          runs: [{ id: runId, conversationId: "conv-dup", state: "queued", attempt: 1 }],
+        }),
+      );
+      return;
+    }
+    // Run 1: streams partial text, waits for reply.stop, emits cancelled (and a late duplicate cancelled)
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-dup-1/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(": connected\n\n");
+      res.write(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "run-dup-1", type: "run.state_changed", state: "running", attempt: 1 })}\n\n`);
+      res.write(`id: 2\ndata: ${JSON.stringify({ id: 2, runId: "run-dup-1", type: "run.output_changed", change: { revision: 1, delta: "The Silk Road was not a single road " } })}\n\n`);
+      res.write(`id: 3\ndata: ${JSON.stringify({ id: 3, runId: "run-dup-1", type: "run.output_changed", change: { revision: 2, delta: "but a sprawling network of trade routes..." } })}\n\n`);
+      if (stopRunState === "cancelled") {
+        res.write(`id: 4\ndata: ${JSON.stringify({ id: 4, runId: "run-dup-1", type: "run.state_changed", state: "cancelled", attempt: 1 })}\n\n`);
+        res.end();
+      } else {
+        stopSseRes = res;
+      }
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/runs/run-dup-1/cancel") {
+      stopRunState = "cancelled";
+      if (stopSseRes && !stopSseRes.writableEnded) {
+        stopSseRes.write(`id: 4\ndata: ${JSON.stringify({ id: 4, runId: "run-dup-1", type: "run.state_changed", state: "cancelled", attempt: 1 })}\n\n`);
+        // Simulate a late duplicate terminal event / trailing delta on the wire
+        stopSseRes.write(`id: 5\ndata: ${JSON.stringify({ id: 5, runId: "run-dup-1", type: "run.state_changed", state: "cancelled", attempt: 1 })}\n\n`);
+        stopSseRes.end();
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "run-dup-1", state: "cancelled", attempt: 1 }));
+      return;
+    }
+    // Run 2: streams partial text then fails mid-stream
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-dup-2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(": connected\n\n");
+      res.write(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "run-dup-2", type: "run.state_changed", state: "running", attempt: 1 })}\n\n`);
+      res.write(`id: 2\ndata: ${JSON.stringify({ id: 2, runId: "run-dup-2", type: "run.output_changed", change: { revision: 1, delta: "Partial answer before crash..." } })}\n\n`);
+      res.write(`id: 3\ndata: ${JSON.stringify({ id: 3, runId: "run-dup-2", type: "run.state_changed", state: "failed", error: "upstream timeout", attempt: 1 })}\n\n`);
+      res.end();
+      return;
+    }
+    // Run 3: normal completed turn
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-dup-3/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(": connected\n\n");
+      res.write(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "run-dup-3", type: "run.state_changed", state: "running", attempt: 1 })}\n\n`);
+      res.write(`id: 2\ndata: ${JSON.stringify({ id: 2, runId: "run-dup-3", type: "run.output_changed", change: { revision: 1, delta: "19 × 24 = 456." } })}\n\n`);
+      res.write(`id: 3\ndata: ${JSON.stringify({ id: 3, runId: "run-dup-3", type: "run.state_changed", state: "succeeded", attempt: 1 })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => mockHyperbot.listen(0, "127.0.0.1", () => resolve()));
+  const hbPort = (mockHyperbot.address() as { port: number }).port;
+
+  const config = loadConfig({
+    HOST: "127.0.0.1",
+    PORT: "0",
+    DIGITALMATE_WORKSPACE: tmpDir,
+    HYPERBOT_API_URL: `http://127.0.0.1:${hbPort}`,
+    API_BASE: "https://example.invalid/v1",
+    API_KEY: "test-key",
+    HYPERBOT_MODEL: "test-model",
+  });
+
+  const adapter = createAdapterServer({ config });
+  const running = await adapter.start();
+  const { port } = running;
+
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/mobile/v1/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    const col = createWsCollector(ws);
+    await col.rpc("session.open", { device_capabilities: [] });
+
+    // 1. Mid-stream reply.stop after partial deltas
+    const opStop = crypto.randomUUID();
+    const delta2P = col.waitForEvent("message.delta", (d) => d.send_operation_id === opStop && d.seq === 2);
+    const sendStopRes = await col.rpc("message.send", { operation_id: opStop, text: "Write a history of the Silk Road" });
+    const userStopMsgId = (sendStopRes.result as { effect: { message_id: string } }).effect.message_id;
+    await delta2P;
+
+    const termStopP = col.waitForEvent("reply.terminal", (d) => d.send_operation_id === opStop);
+    const stopReceipt = await col.rpc("reply.stop", {
+      operation_id: crypto.randomUUID(),
+      send_operation_id: opStop,
+    });
+    assert.equal((stopReceipt.result as { status: string }).status, "accepted");
+
+    const termStop = (await termStopP).data as Record<string, unknown>;
+    assert.equal(termStop.outcome_kind, "cancelled");
+    assert.equal("message_id" in termStop, false, "cancelled reply.terminal must not include message_id");
+
+    const replyStop = (await col.rpc("reply.get", { send_operation_id: opStop })).result as Record<string, unknown>;
+    assert.equal(replyStop.status, "stopped");
+    assert.equal("message_id" in replyStop, false, "stopped reply projection must not include message_id");
+
+    const listAfterStop = (await col.rpc("message.list", {})).result as {
+      messages: Array<{ message_id: string; author: string; reply_to?: string }>;
+    };
+    assert.equal(
+      listAfterStop.messages.filter((m) => m.author === "beebou" && m.reply_to === userStopMsgId).length,
+      0,
+      "cancelled run must not persist an assistant message projection",
+    );
+
+    const syncAfterStop = (await col.rpc("state.sync", {})).result as {
+      changes: Array<{ kind: string; value: Record<string, unknown> }>;
+    };
+    const syncedStopMsgs = syncAfterStop.changes.filter(
+      (c) => c.kind === "message" && c.value.author === "beebou" && c.value.reply_to === userStopMsgId,
+    );
+    assert.equal(syncedStopMsgs.length, 0, "state.sync must not contain an assistant message for cancelled run");
+    const syncedStopReply = syncAfterStop.changes.find(
+      (c) => c.kind === "reply" && c.value.send_operation_id === opStop,
+    );
+    assert.ok(syncedStopReply);
+    assert.equal(syncedStopReply.value.status, "stopped");
+    assert.equal("message_id" in syncedStopReply.value, false);
+
+    // Ensure only one reply.terminal was emitted for opStop despite duplicate SSE cancelled event
+    const stopTerminals = col.frames.filter(
+      (f) => f.type === "event" && f.event === "reply.terminal" && (f.data as Record<string, unknown>).send_operation_id === opStop,
+    );
+    assert.equal(stopTerminals.length, 1);
+
+    // 2. Failed run after partial deltas
+    const opFail = crypto.randomUUID();
+    const termFailP = col.waitForEvent("reply.terminal", (d) => d.send_operation_id === opFail);
+    const sendFailRes = await col.rpc("message.send", { operation_id: opFail, text: "Trigger failure" });
+    const userFailMsgId = (sendFailRes.result as { effect: { message_id: string } }).effect.message_id;
+
+    const termFail = (await termFailP).data as Record<string, unknown>;
+    assert.equal(termFail.outcome_kind, "failed");
+    assert.equal("message_id" in termFail, false, "failed reply.terminal must not include message_id");
+
+    const replyFail = (await col.rpc("reply.get", { send_operation_id: opFail })).result as Record<string, unknown>;
+    assert.equal(replyFail.status, "failed");
+    assert.ok(replyFail.failure);
+    assert.equal("message_id" in replyFail, false, "failed reply projection must not include message_id");
+
+    const listAfterFail = (await col.rpc("message.list", {})).result as {
+      messages: Array<{ message_id: string; author: string; reply_to?: string }>;
+    };
+    assert.equal(
+      listAfterFail.messages.filter((m) => m.author === "beebou" && m.reply_to === userFailMsgId).length,
+      0,
+      "failed run must not persist an assistant message projection",
+    );
+
+    // 3. Normal completed run still persists assistant message projection and sets message_id
+    const opOk = crypto.randomUUID();
+    const termOkP = col.waitForEvent("reply.terminal", (d) => d.send_operation_id === opOk);
+    const sendOkRes = await col.rpc("message.send", { operation_id: opOk, text: "What is 19 * 24?" });
+    const userOkMsgId = (sendOkRes.result as { effect: { message_id: string } }).effect.message_id;
+
+    const termOk = (await termOkP).data as Record<string, unknown>;
+    assert.equal(termOk.outcome_kind, "completed");
+    assert.equal(typeof termOk.message_id, "string");
+
+    const replyOk = (await col.rpc("reply.get", { send_operation_id: opOk })).result as Record<string, unknown>;
+    assert.equal(replyOk.status, "completed");
+    assert.equal(replyOk.message_id, termOk.message_id);
+
+    const listAfterOk = (await col.rpc("message.list", {})).result as {
+      messages: Array<{ message_id: string; author: string; text: string; reply_to?: string }>;
+    };
+    const okAssistant = listAfterOk.messages.find((m) => m.message_id === replyOk.message_id);
+    assert.ok(okAssistant);
+    assert.equal(okAssistant.reply_to, userOkMsgId);
+    assert.equal(okAssistant.text, "19 × 24 = 456.");
+
+    ws.close();
+  } finally {
+    await running.close();
+    mockHyperbot.closeAllConnections();
+    await new Promise<void>((resolve) => mockHyperbot.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
