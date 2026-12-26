@@ -15,6 +15,7 @@ export type Feature =
   | "diagnostics"
   | "quota"
   | "skills"
+  | "message_detail"
   | "plans"
   | "request_status"
   | "harmony_push"
@@ -73,6 +74,7 @@ export type Message = {
   author: "user" | "beebou" | "bee";
   author_bee_id?: Id;
   text: string;
+  text_ref?: string;
   files: FileRef[];
   created_at: Instant;
   reply_to?: Id;

@@ -1,3 +1,4 @@
+import { displayMessage, messageDetail } from "./message-detail.js";
 import { WebSocket, type RawData } from "ws";
 import type { AdapterStore } from "../store/sqlite-store.js";
 import type {
@@ -63,6 +64,7 @@ export class Hmc1Gateway {
   constructor(options: Hmc1GatewayOptions) {
     this.store = options.store;
     this.supportedFeatures = options.supportedFeatures ?? [
+      "message_detail",
       "request_status",
       "reply_terminal",
       "history_clear",
@@ -76,6 +78,9 @@ export class Hmc1Gateway {
       "device.calendar.read",
     ];
 
+    if (this.supportedFeatures.includes("message_detail")) {
+      this.registerMethod("message.detail", (params, session) => messageDetail(this.store, session.accountId, params));
+    }
     this.registerMethod("session.open", (params, session) => this.handleSessionOpen(params, session));
     this.registerMethod("state.sync", (params, session) => this.handleStateSync(params, session));
     this.registerMethod("operation.get", (params, session) => this.handleOperationGet(params, session));
@@ -239,7 +244,11 @@ export class Hmc1Gateway {
     if (this.beforeStateSync) {
       await this.beforeStateSync(session.accountId);
     }
-    return this.store.syncState(session.accountId, cursor, limit);
+    const result = this.store.syncState(session.accountId, cursor, limit);
+    for (const change of result.changes) {
+      if (change.kind === "message" && "value" in change) change.value = displayMessage(change.value);
+    }
+    return result;
   }
 
   private handleOperationGet(params: Record<string, unknown>, session: Hmc1Session) {
