@@ -16,6 +16,8 @@ export interface HyperbotRun {
   state: string;
   attempt?: number;
   output?: string;
+  outputPreview?: string | null;
+  outputRevision?: number;
   error?: string;
 }
 
