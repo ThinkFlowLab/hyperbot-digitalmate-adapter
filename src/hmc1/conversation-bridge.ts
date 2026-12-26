@@ -1,3 +1,4 @@
+import { registerSkills } from "./skills.js";
 import { notifyReply, registerNotifications } from "./notifications.js";
 import { GroupObserver } from "./group-observer.js";
 import { BotDirectory, HISTORY_PREFIX } from "./bot-directory.js";
@@ -96,6 +97,7 @@ export class ConversationBridge {
       (account,info)=>this.onRunCompleted?.(account,info),
       account=>this.interactionBridge?.syncInbox(account));
 
+    registerSkills(gateway,hyperbot);
     registerNotifications(gateway);
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
     gateway.registerMethod("message.list", (p, s) => this.handleMessageList(p, s));

@@ -212,6 +212,7 @@ export class Hmc1Gateway {
     session.timeZone = validated.time_zone;
     session.clientFeatures = new Set(validated.client_features ?? []);
     session.negotiatedFeatures = new Set(this.supportedFeatures);
+    if (this.methods.has("skill.list")) session.negotiatedFeatures.add("skills");
 
     // Ensure default home context exists so snapshot has a valid home context
     const existingCtx = this.store.getObject(session.accountId, "context", "home");
@@ -225,7 +226,7 @@ export class Hmc1Gateway {
 
     const result: { account_id: string; features: Feature[]; client_policy?: ClientPolicy } = {
       account_id: session.accountId,
-      features: [...this.supportedFeatures],
+      features: [...session.negotiatedFeatures],
     };
     if (session.clientFeatures.has("client_policy")) {
       result.client_policy = DEFAULT_CLIENT_POLICY;

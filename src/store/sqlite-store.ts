@@ -167,6 +167,19 @@ export class AdapterStore {
     this.db.prepare("INSERT INTO feed_positions VALUES(?,?,?) ON CONFLICT(account,feed) DO UPDATE SET position=max(position,excluded.position)").run(account,feed,position);
   }
 
+  skillTarget(account: string) {
+    const rows = this.db.prepare(`SELECT b.bot_id AS bot, b.conversation_id AS chat, b.target, b.generation
+      FROM conversation_bindings b JOIN projections p
+        ON p.account_id=b.account_id AND p.kind='context' AND p.object_id='home' AND p.deleted=0
+        AND json_extract(p.value_json,'$.generation')=b.generation
+      WHERE b.account_id=? AND b.target IN ('automatic-home','home') AND b.conversation_id IS NOT NULL
+      LIMIT 2`).all(account) as Array<{bot:string;chat:string;target:string;generation:number}>;
+    const row = rows.length === 1 ? rows[0] : undefined;
+    const home = this.homeBot();
+    if (home && row?.bot !== home) return undefined;
+    return row && {bot:row.bot, chat:row.chat, generation:row.generation, team:row.target === "automatic-home"};
+  }
+
   currentTarget(account:string,conversation:string,bot:string): string | undefined {
     return this.db.prepare(`SELECT b.target FROM conversation_bindings b JOIN projections p
       ON p.account_id=b.account_id AND p.kind='context' AND p.object_id=b.target AND p.deleted=0

@@ -168,6 +168,12 @@ export class HyperbotClient {
   private readonly initialTools: string[];
   private resolving?: Promise<string>;
 
+  async listSkills(bot: string, chat: string, team: boolean): Promise<unknown> {
+    if (team) await this.teamMembers(chat, bot);
+    const query = new URLSearchParams(team ? {groupId:chat} : {conversationId:chat});
+    return this.requestJson("GET", "/v1/bots/" + encodeURIComponent(bot) + "/skills?" + query);
+  }
+
   async listBots(): Promise<VisibleBot[]> {
     return this.requestJson("GET", "/v1/bots");
   }
