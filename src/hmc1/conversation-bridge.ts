@@ -2,11 +2,12 @@ import crypto from "node:crypto";
 import type { HyperbotActionRequest, HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
 import type { Hmc1Gateway, Hmc1Session } from "./transport.js";
-import type { Context, Failure, Message, Receipt, Reply, Task } from "./types.js";
+import type { Context, Failure, FileRef, Message, Receipt, Reply, Task } from "./types.js";
 import {
   assertNoUnknownKeys,
   Hmc1ProtocolError,
   isLowercaseUuidV4,
+  isPlainObject,
   isValidId,
 } from "./validation.js";
 
@@ -42,14 +43,30 @@ const CONTEXT_RESET_KEYS = new Set(["operation_id", "bee_id", "expected_generati
 const HISTORY_CLEAR_KEYS = new Set(["operation_id", "bee_id", "through", "expected_generation"]);
 const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
 
+const FILE_REF_KEYS = new Set(["file_id", "version"]);
+
+export interface MessageFileResolver {
+  getFileInfo(accountId: string, fileId: string, version?: string): { name: string; version: string };
+  getVersionBytes(
+    accountId: string,
+    fileId: string,
+    version: string,
+  ): { bytes: Buffer; mediaType: string; sizeBytes: number; sha256: string };
+}
+
 export class ConversationBridge {
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
   private interactionBridge?: InteractionBridge;
+  private fileResolver?: MessageFileResolver;
   private onRunCompleted?: (accountId: string, info: { runId: string; taskId: string; messageId: string; outcome: "completed" | "failed" | "cancelled" }) => void;
   private readonly conversations = new Map<string, string>(); // accountId:target -> conversationId
   private readonly requests = new Map<string, RequestRecord>(); // accountId:sendOpId -> record
   private readonly activeStreams = new Map<string, AbortController>(); // runId -> controller
+
+  setFileResolver(resolver: MessageFileResolver): void {
+    this.fileResolver = resolver;
+  }
 
   setInteractionBridge(bridge: InteractionBridge): void {
     this.interactionBridge = bridge;
@@ -119,11 +136,24 @@ export class ConversationBridge {
     if (text !== undefined && typeof text !== "string") {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "text must be a string");
     }
-    const files = params.files;
-    if (files !== undefined && !Array.isArray(files)) {
+    const rawFiles = params.files;
+    if (rawFiles !== undefined && !Array.isArray(rawFiles)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "files must be an array");
     }
-    if ((!text || text.trim() === "") && (!files || files.length === 0)) {
+    const fileRefs: FileRef[] = [];
+    if (rawFiles) {
+      for (const item of rawFiles) {
+        if (!isPlainObject(item)) {
+          throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Each file reference must be an object");
+        }
+        assertNoUnknownKeys(item, FILE_REF_KEYS, "message.send.files[]");
+        if (!isValidId(item.file_id) || !isValidId(item.version)) {
+          throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Each file reference requires valid file_id and version");
+        }
+        fileRefs.push({ file_id: item.file_id, version: item.version });
+      }
+    }
+    if ((!text || text.trim() === "") && fileRefs.length === 0) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "message.send requires non-empty text or files");
     }
     if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
@@ -148,10 +178,26 @@ export class ConversationBridge {
     }
 
     try {
+      const artifactIds: string[] = [];
+      if (fileRefs.length > 0 && this.fileResolver) {
+        for (let i = 0; i < fileRefs.length; i++) {
+          const ref = fileRefs[i]!;
+          const info = this.fileResolver.getFileInfo(session.accountId, ref.file_id, ref.version);
+          const blob = this.fileResolver.getVersionBytes(session.accountId, ref.file_id, ref.version);
+          const uploaded = await this.hyperbot.uploadArtifact({
+            name: info.name,
+            bytes: blob.bytes,
+            idempotencyKey: `${opId}-f${i}`,
+          });
+          artifactIds.push(uploaded.id);
+        }
+      }
+
       const conversationId = await this.ensureConversation(session.accountId, beeId);
       const dispatched = await this.hyperbot.sendMessage(conversationId, {
         text: text ?? "",
         replyToMessageId: replyTo,
+        ...(artifactIds.length > 0 ? { artifactIds } : {}),
         idempotencyKey: opId,
       });
 
@@ -170,7 +216,7 @@ export class ConversationBridge {
         message_id: userMessageId,
         author: "user",
         text: text ?? "",
-        files: [],
+        files: fileRefs,
         created_at: dispatched.message?.createdAt ?? nowIso,
         ...(replyTo ? { reply_to: replyTo } : {}),
         operation_id: opId,
@@ -193,7 +239,7 @@ export class ConversationBridge {
         source_message_id: userMessageId,
         status: run.state === "queued" ? "queued" : "running",
         available_actions: ["steer", "stop"],
-        files: [],
+        files: fileRefs,
       };
       this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
 
