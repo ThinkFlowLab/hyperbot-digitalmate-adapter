@@ -24,6 +24,8 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   const store = new Store(join(dir, "server.sqlite"));
   // Only model decisions are scripted. Tool availability, authorization, membership,
   // Run identities, delivery, SDK requests and mobile projections all come from real services.
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
   const api = createApi({
     store, token, memories: store, logger: false, retriever: new KeywordMemories(), compressor: new RecentTurns(),
     modelCatalog: { async list() { return {defaultModelId:"fixture", models:[{id:"fixture"}]}; } },
@@ -31,7 +33,7 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
       async resume() { throw Error("Unexpected tool rejection"); },
       async execute({runId, tools, input, history}) {
         const fields = tools?.find(t => t.name === "delegate")?.parameters.properties;
-        if (fields && ["check", "draft", "switch", "return"].includes(input)) {
+        if (fields && ["check", "draft", "switch", "return", "revoke"].includes(input)) {
           assert.ok(fields.role && fields.project);
           const draft = input === "draft";
           const role = draft
@@ -45,6 +47,7 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
               summary:"internal-only", artifact_ids:[] },
           }] };
         }
+        if (input === "work:revoke") await blocked;
         const output = input === "private" ? "private reply" : fields ? "simple"
           : input === "work:draft" ? "drafted" : history.length ? "continued " + history.map(h => h.input).join() : "verified";
         return { protocol: 1, runId, output };
@@ -149,4 +152,28 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   assert.equal(bots.find(b => b.id === draft.author_bee_id)?.name, "Museum curator");
   assert.equal((await client.listGroups()).length, 2);
   assert.deepEqual((await history(other)).map(m => m.text), ["private", "private reply"]);
+
+  // Revoke a live specialist while the mobile projection is offline.
+  const op = randomUUID();
+  const before = (await history()).length;
+  const tasks = () => app.store.listObjects("local-dev","task").map(r => r.value);
+  const active = () => tasks().find(t => t.bee_id === specialist && t.status === "running");
+  let id;
+  try {
+    await rpc("message.send",{text:"revoke",operation_id:op});
+    for (let i=0; i<100 && !active(); i++) await sleep(50);
+    assert.ok(active());
+    id = active().task_id;
+    const turn = app.store.pendingTurns("local-dev").find(t => t.op === op);
+    await stop();
+    await client.removeGroupMember(turn.groupId, "bot", specialist);
+  } finally { release(); }
+  await start();
+  for (let i=0; i<100 && app.store.pendingTurns("local-dev").length; i++) await sleep(50);
+  assert.equal(app.store.pendingTurns("local-dev").length, 0);
+  const final = tasks().find(t => t.task_id === id);
+  assert.equal(final.status, "failed");
+  assert.deepEqual(final.available_actions, []);
+  assert.equal((await history()).length, before + 1);
+  await send("hello", "beebou", "simple");
 });
