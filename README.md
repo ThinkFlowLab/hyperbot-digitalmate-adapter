@@ -59,3 +59,7 @@ Set HYPERBOT_PROFILE=application on Hyperbot and HYPERBOT_TEAM_BOT_IDS to a comm
 Each Home generation gets its own Hyperbot group. The adapter addresses the Home Bot once. For a newly provisioned team Home the initial instructions encourage direct answers for simple questions and native delegate for complex work matching a teammate. For a pinned or existing Bot, configure this preference in Hyperbot. The model decides when to hand off. Naming the teammate explicitly is also supported.
 
 The adapter observes the source message's public group Runs and published replies. A normal Home answer creates no team task. A teammate Run creates a task keyed by its Run ID and linked to the original input. The Home reply ends when work transfers, even when there is no public Home text. A teammate reply is attributed to its Bot ID. Direct messages to that same Bot use a separate private conversation. Private specialists and handoff summaries are never rendered. Pending turns resume from SQLite after restart. The mobile app uses its existing message.send, state.sync, activity.list and message.list methods.
+
+### SDK
+
+The server loads @hyperbot/sdk 0.0.3 from /opt/hyperbot/packages/sdk in the official runtime. For a built source tree set HYPERBOT_SDK_PATH to the absolute packages/sdk directory. This is a trusted executable dependency. An incompatible package fails startup. Standalone installations without the SDK use the v1 HTTP bridge for foreground requests.

@@ -149,6 +149,10 @@ export class AdapterStore {
     this.db.prepare("INSERT INTO group_turns VALUES (?,?,?)").run(turn.account,turn.op,JSON.stringify(turn));
   }
 
+  pendingReplies(account:string):string[] {
+    return this.db.prepare("SELECT object_id FROM projections WHERE account_id=? AND kind='reply' AND deleted=0 AND json_extract(value_json,'$.status') IN ('waiting','streaming')").all(account).map(r=>String(r.object_id));
+  }
+
   pendingTurns(account:string):GroupTurn[] {
     return this.db.prepare("SELECT data FROM group_turns WHERE account=?").all(account).map(r=>JSON.parse(String(r.data)));
   }

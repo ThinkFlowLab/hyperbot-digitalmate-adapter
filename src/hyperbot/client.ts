@@ -1,3 +1,4 @@
+import {connectSdk,type RuntimeSdk} from "./sdk.js";
 import { Hmc1ProtocolError } from "../hmc1/validation.js";
 
 export const maxUploadBytes = 8 * 1024 * 1024;
@@ -87,6 +88,12 @@ export interface HyperbotClientOptions {
 export const TERMINAL_RUN_STATES = new Set(["succeeded", "completed", "failed", "cancelled", "interrupted"]);
 
 export class HyperbotClient {
+  sdk?: RuntimeSdk;
+
+  async loadSdk(dir?:string) {
+    this.sdk = await connectSdk(dir,this.apiUrl,this.apiToken??"",this.fetchImpl);
+  }
+
   private readonly apiUrl: string;
   private readonly apiToken?: string;
   readonly teamBotIds: readonly string[];
@@ -196,6 +203,7 @@ export class HyperbotClient {
 
   async createConversation(botId?: string, creationKey?: string): Promise<{ id: string; botId: string }> {
     const resolvedBotId = await this.resolveBotId(botId);
+    if (this.sdk) return this.sdk.createConversation(resolvedBotId,creationKey);
     return this.requestJson("POST", "/v1/conversations", { botId: resolvedBotId },
       creationKey ? { "idempotency-key": creationKey } : undefined);
   }
@@ -262,6 +270,8 @@ export class HyperbotClient {
       idempotencyKey: string;
     },
   ): Promise<{ message: HyperbotMessage; runs: HyperbotRun[] }> {
+    if (this.sdk) return this.sdk.postMessage(conversationId,{input:input.text,replyToMessageId:input.replyToMessageId,
+      artifactIds:input.artifactIds},input.idempotencyKey);
     const body: Record<string, unknown> = { input: input.text };
     if (input.replyToMessageId) body.replyToMessageId = input.replyToMessageId;
     if (input.artifactIds && input.artifactIds.length > 0) body.artifactIds = input.artifactIds;
@@ -291,9 +301,11 @@ export class HyperbotClient {
     const actors = members.filter(m=>m.kind==="bot").map(m=>m.id).sort();
     if (members.length !== actors.length + 1 || JSON.stringify(actors) !== JSON.stringify([home,...this.teamBotIds].sort()))
       throw new Hmc1ProtocolError("FORBIDDEN","Home membership changed");
-    return this.requestJson<{message:HyperbotMessage; runs:HyperbotRun[]}>("POST",group+"/messages",{
+    const message = {
       input:input.text, mentionedBotIds:[home], artifactIds:input.artifactIds,replyToMessageId:input.replyToMessageId
-    },{"idempotency-key":input.idempotencyKey});
+    };
+    if (this.sdk) return this.sdk.postGroupMessage(groupId,message,input.idempotencyKey);
+    return this.requestJson<{message:HyperbotMessage; runs:HyperbotRun[]}>("POST",group+"/messages",message,{"idempotency-key":input.idempotencyKey});
   }
 
   async groupTurn(groupId:string, source:string, root:string) {
@@ -321,6 +333,7 @@ export class HyperbotClient {
   }
 
   async getRun(runId: string): Promise<HyperbotRun> {
+    if(this.sdk) return this.sdk.getRun(runId);
     return this.requestJson("GET", `/v1/runs/${encodeURIComponent(runId)}`);
   }
 
