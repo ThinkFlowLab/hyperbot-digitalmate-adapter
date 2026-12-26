@@ -131,6 +131,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
       apiUrl: config.hyperbot.apiUrl,
       apiToken: config.hyperbot.apiToken,
       defaultBotId: config.hyperbot.defaultBotId,
+      initialTools: config.hyperbot.initialTools,
+      homeBinding: store,
     });
   const bridge = new ConversationBridge(gateway, hyperbotClient);
   const pushService = new PushService({

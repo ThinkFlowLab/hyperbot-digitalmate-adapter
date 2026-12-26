@@ -28,13 +28,8 @@ export interface HyperbotActionRequest {
   expiresAt?: string;
 }
 
-export interface HyperbotBotTool {
-  name: string;
-  version?: string;
-  description?: string;
-  effect?: string;
-  enabled?: boolean;
-}
+export interface VisibleBot { id: string; name?: string; shared?: boolean }
+interface HomeBinding { homeBot(): string | undefined; bindHomeBot(id: string): void }
 
 export interface HyperbotMessage {
   id: string;
@@ -78,6 +73,8 @@ export interface HyperbotClientOptions {
   apiUrl: string;
   apiToken?: string;
   defaultBotId?: string;
+  homeBinding?: HomeBinding;
+  initialTools?: string[];
   fetchImpl?: typeof fetch;
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
@@ -94,6 +91,8 @@ export class HyperbotClient {
   private readonly maxReconnectAttempts: number;
 
   constructor(options: HyperbotClientOptions) {
+    this.homeBinding = options.homeBinding;
+    this.initialTools = options.initialTools ?? ["get_utc_time", "ask_user", "save_text_artifact"];
     this.apiUrl = options.apiUrl.replace(/\/+$/, "");
     this.apiToken = options.apiToken;
     this.defaultBotId = options.defaultBotId ?? "default";
@@ -131,93 +130,52 @@ export class HyperbotClient {
     return (await res.json()) as T;
   }
 
-  private resolvedDefaultBotId?: string;
-  private readonly toolsEnsuredForBots = new Set<string>();
+  private readonly homeBinding?: HomeBinding;
+  private readonly initialTools: string[];
+  private resolving?: Promise<string>;
 
-  async listBots(): Promise<Array<{ id: string; name?: string }>> {
+  async listBots(): Promise<VisibleBot[]> {
     return this.requestJson("GET", "/v1/bots");
   }
 
-  async createBot(input: { name: string; instructions: string }): Promise<{ id: string; name?: string }> {
-    return this.requestJson("POST", "/v1/bots", input);
-  }
-
-  async listBotTools(botId: string): Promise<HyperbotBotTool[]> {
-    return this.requestJson("GET", `/v1/bots/${encodeURIComponent(botId)}/tools`);
-  }
-
-  async setBotToolEnabled(botId: string, toolName: string, enabled: boolean): Promise<void> {
-    const endpoint = `/v1/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(toolName)}`;
-    const res = await this.fetchImpl(`${this.apiUrl}${endpoint}`, {
-      method: "PUT",
-      headers: this.headers({ "content-type": "application/json" }),
-      body: JSON.stringify({ enabled }),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`Hyperbot PUT ${endpoint} failed (${res.status}): ${text}`);
-    }
-  }
-
-  async ensureBotToolsEnabled(botId: string): Promise<string[]> {
-    if (this.toolsEnsuredForBots.has(botId)) {
-      return [];
-    }
+  private async resolveHome(): Promise<string> {
+    let bots: VisibleBot[];
     try {
-      const tools = await this.listBotTools(botId);
-      const newlyEnabled: string[] = [];
-      for (const tool of tools) {
-        if (tool.enabled !== true && tool.name) {
-          await this.setBotToolEnabled(botId, tool.name, true);
-          newlyEnabled.push(tool.name);
-        }
+      bots = await this.listBots();
+    } catch (error) {
+      // Legacy upstream without a catalog: only use the configured ID.
+      if (error instanceof Error && /GET \/v1\/bots failed \((404|405)\)/.test(error.message)) {
+        return this.homeBinding?.homeBot() ?? this.defaultBotId;
       }
-      this.toolsEnsuredForBots.add(botId);
-      return newlyEnabled;
-    } catch (err) {
-      // Preserve compatibility with lightweight mocks that do not implement /v1/bots/:id/tools.
-      if (err instanceof Error && /\((404|405)\)/.test(err.message)) {
-        this.toolsEnsuredForBots.add(botId);
-        return [];
-      }
-      throw err;
+      throw error;
     }
+    const owned = bots.filter(b => !b.shared);
+    const explicit = this.defaultBotId !== "default" ? this.defaultBotId : this.homeBinding?.homeBot();
+    let home = owned.find(b => b.id === (explicit ?? "default"));
+    if (!home && explicit) throw new Hmc1ProtocolError("NOT_FOUND", "Bound Beebou is unavailable");
+    if (!home) {
+      const legacy = owned.filter(b => b.name === "Beebou");
+      if (legacy.length > 1) throw new Hmc1ProtocolError("CONFLICT", "Set HYPERBOT_DEFAULT_BOT_ID to select Beebou");
+      home = legacy[0];
+    }
+    if (!home) {
+      home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
+        name: "Beebou",
+        instructions: "You are Beebou, the user's helpful personal assistant.",
+        enabledTools: this.initialTools,
+      }, {"idempotency-key":"digitalmate-home-v1"});
+    }
+    this.homeBinding?.bindHomeBot(home.id);
+    return home.id;
   }
 
   async resolveBotId(requestedBotId?: string): Promise<string> {
-    if (requestedBotId && requestedBotId !== this.defaultBotId) {
-      return requestedBotId;
-    }
-    if (this.resolvedDefaultBotId) {
-      return this.resolvedDefaultBotId;
-    }
-    try {
-      const bots = await this.listBots();
-      const exact = bots.find((b) => b.id === this.defaultBotId);
-      if (exact) {
-        await this.ensureBotToolsEnabled(exact.id);
-        this.resolvedDefaultBotId = exact.id;
-        return exact.id;
-      }
-      if (bots.length > 0 && bots[0]?.id) {
-        await this.ensureBotToolsEnabled(bots[0].id);
-        this.resolvedDefaultBotId = bots[0].id;
-        return bots[0].id;
-      }
-      const created = await this.createBot({
-        name: "Beebou",
-        instructions: "You are Beebou, the user's helpful personal assistant.",
-      });
-      await this.ensureBotToolsEnabled(created.id);
-      this.resolvedDefaultBotId = created.id;
-      return created.id;
-    } catch (err) {
-      // Preserve compatibility with lightweight mocks that do not implement /v1/bots.
-      if (err instanceof Error && /\((404|405)\)/.test(err.message)) {
-        return requestedBotId ?? this.defaultBotId;
-      }
-      throw err;
-    }
+    if (requestedBotId && requestedBotId !== this.defaultBotId) return requestedBotId;
+    this.resolving ??= this.resolveHome().catch(error => {
+      this.resolving = undefined;
+      throw error;
+    });
+    return this.resolving;
   }
 
   async createConversation(botId?: string, creationKey?: string): Promise<{ id: string; botId: string }> {
