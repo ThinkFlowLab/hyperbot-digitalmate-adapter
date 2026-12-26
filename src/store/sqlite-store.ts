@@ -19,7 +19,8 @@ export interface SyncResult {
 }
 
 interface DecodedCursor {
-  v: 1;
+  v: 2;
+  scope: string;
   rev: number;
   mode: "snapshot" | "delta";
 }
@@ -34,7 +35,7 @@ function decodeCursor(raw: string): DecodedCursor {
     const obj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
     if (
       !obj ||
-      obj.v !== 1 ||
+      obj.v !== 2 || typeof obj.scope !== "string" ||
       typeof obj.rev !== "number" ||
       !Number.isInteger(obj.rev) ||
       obj.rev < 0 ||
@@ -49,6 +50,7 @@ function decodeCursor(raw: string): DecodedCursor {
 }
 
 export class AdapterStore {
+  private readonly storeId: string;
   private readonly db: DatabaseSync;
   private closed = false;
 
@@ -108,9 +110,15 @@ export class AdapterStore {
         PRIMARY KEY (account_id, kind, object_id)
       );
 
+      CREATE TABLE IF NOT EXISTS sync_identity (
+        slot INTEGER PRIMARY KEY CHECK(slot=1), store_id TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO sync_identity VALUES (1, lower(hex(randomblob(16))));
+
       CREATE INDEX IF NOT EXISTS idx_projections_account_rev
         ON projections (account_id, revision);
     `);
+    this.storeId = String(this.db.prepare("SELECT store_id FROM sync_identity WHERE slot=1").get()!.store_id);
   }
 
   transaction<T>(body: () => T): T {
@@ -360,6 +368,7 @@ export class AdapterStore {
   }
 
   syncState(accountId: string, cursorStr: string | undefined, limit: number): SyncResult {
+    const scope = hashPayload([this.storeId,accountId]).slice(0,24);
     const latestRev = this.getLatestRevision(accountId);
 
     if (!cursorStr) {
@@ -387,7 +396,7 @@ export class AdapterStore {
       }));
       const nextRev = hasMore ? (page[page.length - 1]?.revision ?? 0) : latestRev;
       const nextCursor = encodeCursor({
-        v: 1,
+        v: 2, scope,
         rev: nextRev,
         mode: hasMore ? "snapshot" : "delta",
       });
@@ -400,6 +409,7 @@ export class AdapterStore {
     }
 
     const decoded = decodeCursor(cursorStr);
+    if (decoded.scope !== scope) throw new Hmc1ProtocolError("CURSOR_EXPIRED", "State cursor belongs to a different account or store");
     if (decoded.rev > latestRev) {
       throw new Hmc1ProtocolError("CURSOR_EXPIRED", "Cursor revision is ahead of current server state");
     }
@@ -430,7 +440,7 @@ export class AdapterStore {
       return {
         mode: "snapshot",
         changes,
-        cursor: encodeCursor({ v: 1, rev: nextRev, mode: hasMore ? "snapshot" : "delta" }),
+        cursor: encodeCursor({ v: 2, scope, rev: nextRev, mode: hasMore ? "snapshot" : "delta" }),
         has_more: hasMore,
       };
     }
@@ -466,7 +476,7 @@ export class AdapterStore {
     return {
       mode: "delta",
       changes,
-      cursor: encodeCursor({ v: 1, rev: nextRev, mode: "delta" }),
+      cursor: encodeCursor({ v: 2, scope, rev: nextRev, mode: "delta" }),
       has_more: hasMore,
     };
   }
