@@ -11,7 +11,7 @@ export function fixture(file = ":memory:", upstream?: typeof fetch) {
   const targets: string[] = [];
   const client = new HyperbotClient({apiUrl: "http://local", fetchImpl: upstream ?? (async (input, init) => {
     const url = new URL(String(input));
-    if (url.pathname === "/v1/bots") return Response.json([{id:"default",name:"Beebou"},{id:"worker",name:"Research"}]);
+    if (url.pathname === "/v1/bots") return Response.json([{id:"default",name:"Hyperbot"},{id:"worker",name:"Research"}]);
     if (url.pathname === "/v1/conversations") {
       const key = new Headers(init?.headers).get("idempotency-key")!;
       keys.push(key);

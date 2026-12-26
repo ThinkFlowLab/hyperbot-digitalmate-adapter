@@ -1,4 +1,3 @@
-import { BeeChannel } from "./hmc1/bee-channel.js";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
@@ -125,7 +124,6 @@ export function createAdapterServer(options: AdapterServerOptions): {
         : path.join(config.adapterStateDir, "adapter.sqlite"),
     );
 
-  const bees = config.beeDispatch && config.hyperbot.startCommand ? new BeeChannel() : undefined;
   const gateway = options.gateway ?? new Hmc1Gateway({ store });
   const hyperbotClient =
     options.hyperbotClient ??
@@ -134,10 +132,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       apiToken: config.hyperbot.apiToken,
       defaultBotId: config.hyperbot.defaultBotId,
       initialTools: config.hyperbot.initialTools,
-      homeBinding: {
-        homeBot:()=>store.homeBot(),
-        bindHomeBot:id=>{store.bindHomeBot(id);bees?.bind(id);},
-      },
+      homeBinding: store,
     });
   const bridge = new ConversationBridge(gateway, hyperbotClient);
   const pushService = new PushService({
@@ -275,7 +270,6 @@ export function createAdapterServer(options: AdapterServerOptions): {
   });
 
   const start = async (): Promise<RunningAdapterServer> => {
-    if (bees) upstream.extensionEnv = await bees.listen(bridge,()=>activation.getSnapshot().accountId);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(config.port, config.host, () => {
@@ -293,7 +287,6 @@ export function createAdapterServer(options: AdapterServerOptions): {
     const actualPort = typeof addr === "object" && addr ? addr.port : config.port;
 
     const close = async (): Promise<void> => {
-      bees?.close();
       bridge.close();
       activation.close();
       gateway.closeAll(1012, "service_restart");
