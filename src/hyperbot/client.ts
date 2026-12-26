@@ -23,6 +23,14 @@ export interface HyperbotActionRequest {
   expiresAt?: string;
 }
 
+export interface HyperbotBotTool {
+  name: string;
+  version?: string;
+  description?: string;
+  effect?: string;
+  enabled?: boolean;
+}
+
 export interface HyperbotMessage {
   id: string;
   conversationId?: string;
@@ -119,6 +127,7 @@ export class HyperbotClient {
   }
 
   private resolvedDefaultBotId?: string;
+  private readonly toolsEnsuredForBots = new Set<string>();
 
   async listBots(): Promise<Array<{ id: string; name?: string }>> {
     return this.requestJson("GET", "/v1/bots");
@@ -126,6 +135,48 @@ export class HyperbotClient {
 
   async createBot(input: { name: string; instructions: string }): Promise<{ id: string; name?: string }> {
     return this.requestJson("POST", "/v1/bots", input);
+  }
+
+  async listBotTools(botId: string): Promise<HyperbotBotTool[]> {
+    return this.requestJson("GET", `/v1/bots/${encodeURIComponent(botId)}/tools`);
+  }
+
+  async setBotToolEnabled(botId: string, toolName: string, enabled: boolean): Promise<void> {
+    const endpoint = `/v1/bots/${encodeURIComponent(botId)}/tools/${encodeURIComponent(toolName)}`;
+    const res = await this.fetchImpl(`${this.apiUrl}${endpoint}`, {
+      method: "PUT",
+      headers: this.headers({ "content-type": "application/json" }),
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Hyperbot PUT ${endpoint} failed (${res.status}): ${text}`);
+    }
+  }
+
+  async ensureBotToolsEnabled(botId: string): Promise<string[]> {
+    if (this.toolsEnsuredForBots.has(botId)) {
+      return [];
+    }
+    try {
+      const tools = await this.listBotTools(botId);
+      const newlyEnabled: string[] = [];
+      for (const tool of tools) {
+        if (tool.enabled !== true && tool.name) {
+          await this.setBotToolEnabled(botId, tool.name, true);
+          newlyEnabled.push(tool.name);
+        }
+      }
+      this.toolsEnsuredForBots.add(botId);
+      return newlyEnabled;
+    } catch (err) {
+      // Preserve compatibility with lightweight mocks that do not implement /v1/bots/:id/tools.
+      if (err instanceof Error && /\((404|405)\)/.test(err.message)) {
+        this.toolsEnsuredForBots.add(botId);
+        return [];
+      }
+      throw err;
+    }
   }
 
   async resolveBotId(requestedBotId?: string): Promise<string> {
@@ -139,10 +190,12 @@ export class HyperbotClient {
       const bots = await this.listBots();
       const exact = bots.find((b) => b.id === this.defaultBotId);
       if (exact) {
+        await this.ensureBotToolsEnabled(exact.id);
         this.resolvedDefaultBotId = exact.id;
         return exact.id;
       }
       if (bots.length > 0 && bots[0]?.id) {
+        await this.ensureBotToolsEnabled(bots[0].id);
         this.resolvedDefaultBotId = bots[0].id;
         return bots[0].id;
       }
@@ -150,11 +203,12 @@ export class HyperbotClient {
         name: "Beebou",
         instructions: "You are Beebou, the user's helpful personal assistant.",
       });
+      await this.ensureBotToolsEnabled(created.id);
       this.resolvedDefaultBotId = created.id;
       return created.id;
     } catch (err) {
       // Preserve compatibility with lightweight mocks that do not implement /v1/bots.
-      if (err instanceof Error && /(404)|(405)/.test(err.message)) {
+      if (err instanceof Error && /\((404|405)\)/.test(err.message)) {
         return requestedBotId ?? this.defaultBotId;
       }
       throw err;
