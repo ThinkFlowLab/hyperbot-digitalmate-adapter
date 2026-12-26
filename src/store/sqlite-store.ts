@@ -228,6 +228,13 @@ export class AdapterStore {
     };
   }
 
+  listAccountIds(): string[] {
+    const rows = this.db
+      .prepare("SELECT DISTINCT account_id FROM projections ORDER BY account_id ASC")
+      .all() as Array<{ account_id: string }>;
+    return rows.map((r) => r.account_id);
+  }
+
   listObjects<T extends Record<string, unknown> = Record<string, unknown>>(
     accountId: string,
     kind: ProjectionKind,

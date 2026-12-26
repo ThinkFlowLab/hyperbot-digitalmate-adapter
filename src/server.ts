@@ -252,6 +252,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
         wss.handleUpgrade(req, socket, head, (ws) => {
           wss.emit("connection", ws, req);
           gateway.attachSocket(ws, ctx.accountId);
+          void bridge.reconcilePendingReplies(ctx.accountId).catch(() => {});
           options.onWebSocketConnection?.(ws, req, ctx);
         });
       })
@@ -277,6 +278,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
 
     if (!config.twoStageActivation) {
       await activation.activateStatic();
+      void bridge.reconcilePendingReplies().catch(() => {});
     }
 
     const addr = server.address();

@@ -57,6 +57,7 @@ export class Hmc1Gateway {
   private readonly methods = new Map<string, MethodHandler>();
   private readonly sessions = new Set<Hmc1Session>();
   private readonly pendingStateChanged = new Set<string>();
+  private beforeStateSync?: (accountId: string) => Promise<void> | void;
 
   constructor(options: Hmc1GatewayOptions) {
     this.store = options.store;
@@ -76,6 +77,10 @@ export class Hmc1Gateway {
     this.registerMethod("session.open", (params, session) => this.handleSessionOpen(params, session));
     this.registerMethod("state.sync", (params, session) => this.handleStateSync(params, session));
     this.registerMethod("operation.get", (params, session) => this.handleOperationGet(params, session));
+  }
+
+  setBeforeStateSync(hook: (accountId: string) => Promise<void> | void): void {
+    this.beforeStateSync = hook;
   }
 
   registerMethod(method: string, handler: MethodHandler): void {
@@ -201,8 +206,11 @@ export class Hmc1Gateway {
     return result;
   }
 
-  private handleStateSync(params: Record<string, unknown>, session: Hmc1Session) {
+  private async handleStateSync(params: Record<string, unknown>, session: Hmc1Session) {
     const { cursor, limit } = validateStateSyncParams(params);
+    if (this.beforeStateSync) {
+      await this.beforeStateSync(session.accountId);
+    }
     return this.store.syncState(session.accountId, cursor, limit);
   }
 
