@@ -177,6 +177,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
     store,
     gateway,
   });
+  bridge.setFileResolver(fileService);
 
   const wss = new WebSocketServer({
     noServer: true,

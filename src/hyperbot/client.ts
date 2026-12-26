@@ -166,6 +166,27 @@ export class HyperbotClient {
     return this.requestJson("POST", "/v1/conversations", { botId: resolvedBotId });
   }
 
+  async uploadArtifact(input: {
+    name: string;
+    bytes: Buffer | Uint8Array;
+    idempotencyKey: string;
+  }): Promise<{ id: string; name?: string; mediaType?: string; size?: number }> {
+    const res = await this.fetchImpl(`${this.apiUrl}/v1/artifacts/uploads`, {
+      method: "POST",
+      headers: this.headers({
+        "content-type": "application/octet-stream",
+        "idempotency-key": input.idempotencyKey,
+        "x-hyperbot-file-name": encodeURIComponent(input.name),
+      }),
+      body: new Uint8Array(input.bytes),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Hyperbot POST /v1/artifacts/uploads failed (${res.status}): ${text}`);
+    }
+    return (await res.json()) as { id: string; name?: string; mediaType?: string; size?: number };
+  }
+
   async sendMessage(
     conversationId: string,
     input: {
