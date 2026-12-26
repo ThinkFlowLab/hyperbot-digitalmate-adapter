@@ -130,7 +130,7 @@ export class GroupObserver {
         const task = store.getObject<Task>(a, "task", id);
         if (task && !task.deleted && task.value.bee_id === removed.botId &&
             task.value.source_message_id === source && !["succeeded", "failed", "stopped"].includes(task.value.status)) {
-          store.upsertObject(a, "task", id, {
+          this.directory.saveTask(a, {
             ...task.value, status: removed.state === "failed" ? "failed" : "stopped", available_actions: [],
           });
         }
@@ -164,7 +164,7 @@ export class GroupObserver {
           files:
             refs.get(messages.find((m) => m.runId === run.id)?.id ?? "") ?? [],
         };
-        store.upsertObject(a, "task", id, task);
+        this.directory.saveTask(a, task);
         if (!prev && input?.text) {
           // A native parent/child edge is the evidence for the mobile dispatch label.
           const handoff = run.parentRunId === root.id;

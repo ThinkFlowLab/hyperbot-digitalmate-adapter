@@ -164,6 +164,8 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
     for (let i=0; i<100 && !active(); i++) await sleep(50);
     assert.ok(active());
     id = active().task_id;
+    const beforeSync = await rpc("state.sync");
+    assert.equal(beforeSync.changes.find(c => c.kind === "bee" && c.value.bee_id === specialist)?.value.status, "running");
     const turn = app.store.pendingTurns("local-dev").find(t => t.op === op);
     await stop();
     await client.removeGroupMember(turn.groupId, "bot", specialist);
@@ -173,6 +175,8 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   assert.equal(app.store.pendingTurns("local-dev").length, 0);
   const final = tasks().find(t => t.task_id === id);
   assert.equal(final.status, "failed");
+  const afterSync = await rpc("state.sync");
+  assert.equal(afterSync.changes.find(c => c.kind === "bee" && c.value.bee_id === specialist)?.value.status, "failed");
   assert.deepEqual(final.available_actions, []);
   assert.equal((await history()).length, before + 1);
   await send("hello", "beebou", "simple");

@@ -1,3 +1,4 @@
+import type { Task } from "../../src/hmc1/types.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -227,4 +228,74 @@ test("a removed teammate cannot publish a late answer or leave a pending turn af
   assert.deepEqual(task?.available_actions, []);
   assert.equal(b.store.listObjects("a","message").length, 1);
   assert.equal(b.store.listObjects("a","activity").length, 1);
+});
+
+test("native handoff publishes roster transitions to incremental sync across restart", async t => {
+  const mock = team();
+  mock.delegate();
+  const file = join(mkdtempSync(join(tmpdir(), "roster-")), "state.db");
+  const a = fixture(file, mock.fetchImpl);
+  let cursor: string;
+  try {
+    const op = crypto.randomUUID();
+    await a.send({operation_id:op});
+    await a.rpc("reply.get", {send_operation_id:op});
+    const sync = a.store.syncState("a", undefined, 100);
+    cursor = sync.cursor;
+    assert.equal(a.store.getObject("a","bee","reviewer")?.value.status,"running");
+  } finally { a.close(); }
+  mock.finish();
+  const b = fixture(file, mock.fetchImpl);
+  t.after(() => b.close());
+  await b.bridge.reconcilePendingReplies("a");
+  for (let i=0; i<10 && b.store.pendingTurns("a").length; i++) await new Promise(resolve => setImmediate(resolve));
+  const delta = b.store.syncState("a", cursor, 100);
+  assert.equal(delta.mode, "delta");
+  for (const [kind, status] of [["task","succeeded"],["bee","idle"]]) {
+    const change = delta.changes.find(c => c.kind === kind);
+    assert.ok(change && "value" in change);
+    assert.equal(change.value.status, status);
+  }
+  await b.bridge.directory.refresh("a");
+  assert.deepEqual(b.store.syncState("a", delta.cursor, 100).changes, []);
+});
+
+test("roster status uses all live work and dispatch order, respects account, clear and rollback", async t => {
+  const a = fixture();
+  t.after(() => a.close());
+  const directory = a.bridge.directory;
+  const status = (account="a") => a.store.getObject(account,"bee","worker")?.value.status;
+  const save = (id: string, state: Task["status"]) =>
+    a.store.transaction(() => directory.saveTask("a", {
+      task_id:id, bee_id:"worker", source_message_id:id, title:id,
+      status:state, available_actions:[], files:[],
+    }));
+  await directory.refresh("a");
+  await directory.refresh("b");
+  assert.equal(status(), "idle");
+  save("first","running");
+  const rev = a.store.getObject("a","bee","worker")!.revision;
+  save("second","waiting");
+  save("third","queued");
+  assert.equal(a.store.getObject("a","bee","worker")!.revision, rev);
+  assert.equal(status(), "running");
+  assert.equal(status("b"), "idle");
+  save("first","failed");
+  assert.equal(status(), "waiting");
+  save("second","failed");
+  assert.equal(status(), "queued");
+  save("third","succeeded");
+  save("first","failed");
+  assert.equal(status(), "idle");
+  await a.rpc("task.clear",{operation_id:crypto.randomUUID(),task_ids:["third"]});
+  assert.equal(status(), "failed");
+  assert.throws(() => a.store.transaction(() => {
+    directory.saveTask("a", {task_id:"x",bee_id:"worker",title:"test",source_message_id:"x",status:"running",available_actions:[],files:[]});
+    assert.equal(status(), "running");
+    throw Error("rollback");
+  }), /rollback/);
+  assert.equal(status(), "failed");
+  assert.equal(a.store.getObject("a","task","x"), null);
+  save("new","stopped");
+  assert.equal(status(), "idle");
 });
