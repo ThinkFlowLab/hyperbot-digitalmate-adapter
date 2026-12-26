@@ -16,6 +16,7 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   const packages = resolve(process.env.HYPERBOT_TEST_ROOT, "packages");
   const load = (pkg, file = "index") => import(pathToFileURL(join(packages, pkg, "dist", file + ".js")).href);
   const { KeywordMemories, RecentTurns } = await load("core");
+  const { defaultBotInstructions } = await load("contracts");
   const { Store } = await load("persistence", "store");
   const { createApi } = await load("http", "api");
   const { HyperbotClient } = await load("sdk");
@@ -110,7 +111,10 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
   await start();
   assert.ok((await client.capabilities()).features.includes("automatic-teams"));
   await send("hello", "beebou", "simple");
-  assert.equal((await client.listBots()).length, 1);
+  const initial = await client.listBots();
+  assert.equal(initial.length, 1);
+  assert.ok(defaultBotInstructions);
+  assert.equal(initial[0].instructions, defaultBotInstructions);
   assert.equal(app.store.listObjects("local-dev","task").length, 0);
   const first = await send("check", "bee", "verified");
   const specialist = first.author_bee_id;
