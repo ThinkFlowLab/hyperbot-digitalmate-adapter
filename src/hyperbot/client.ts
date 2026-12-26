@@ -194,11 +194,10 @@ export class HyperbotClient {
       if (matches.length === 1) home = matches[0];
     }
     if (!home) {
-      const automatic = await this.automaticTeams();
       home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
         name: "Hyperbot",
         enabledTools: this.initialTools,
-      }, {"idempotency-key":automatic ? "digitalmate-auto-home-v3" : "digitalmate-home-v2"});
+      }, {"idempotency-key":"digitalmate-home-v2"});
     } else if (home.name === "Hyperbot" && home.profileVersion === 1 &&
                retiredAutomaticPrompts.has(home.instructions ?? "") && await this.automaticTeams()) {
       await this.requestJson("PATCH", "/v1/bots/" + encodeURIComponent(home.id), {

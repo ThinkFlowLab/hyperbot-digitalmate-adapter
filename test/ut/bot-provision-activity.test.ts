@@ -178,7 +178,31 @@ test("automatic Home creation uses the server profile without a routing policy",
     return Response.json({id:"owned"});
   }});
   assert.deepEqual(await Promise.all([client.resolveBotId(),client.resolveBotId()]),["owned","owned"]);
-  assert.deepEqual(keys,["digitalmate-auto-home-v3"]);
+  assert.deepEqual(keys,["digitalmate-home-v2"]);
+});
+
+test("an uncertain Home create replays the same request across server profile changes", async () => {
+  const created = new Map<string,string>();
+  let automatic = true;
+  let probes = 0;
+  let first = true;
+  const connect = () => new HyperbotClient({apiUrl:"http://local", fetchImpl:async (url, init) => {
+    if (String(url).endsWith("/capabilities")) {
+      probes++;
+      return Response.json({features:automatic ? ["automatic-teams"] : []});
+    }
+    if (init?.method === "GET") return Response.json([]); // stale catalog
+    const key = new Headers(init?.headers).get("idempotency-key")!;
+    assert.ok(key);
+    if (!created.has(key)) created.set(key, "home-" + created.size);
+    if (first) { first=false; throw new Error("response lost"); }
+    return Response.json({id:created.get(key)});
+  }});
+  await assert.rejects(connect().resolveBotId(),/response lost/);
+  automatic = false;
+  assert.equal(await connect().resolveBotId(),"home-0");
+  assert.equal(created.size,1);
+  assert.equal(probes,0);
 });
 
 test("retire only unedited automatic factory policies once, preserving permissions", async () => {
