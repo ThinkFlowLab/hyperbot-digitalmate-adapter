@@ -2,30 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture } from "../fixture.js";
 
-test("Home, directed Bee chat, delegation, reports and cursor isolation", async (t) => {
+test("Home, direct Bot chat and cursor isolation", async (t) => {
   const a = fixture();
   t.after(() => a.close());
   assert.deepEqual(
-    (await a.bridge.bees.refresh("a")).map((b) => b.bee_id),
+    (await a.bridge.directory.refresh("a")).map((b) => b.bee_id),
     ["worker"],
   );
   const home = await a.send();
-  const task = a.store.listObjects("a", "task")[0]!.value;
-  const input = {
-    parent: String(task.run_id),
-    bot: "default",
-    call: "call1",
-    bee: "worker",
-    text: "check facts",
-  };
-  const first = await a.bridge.beeTool("a", input);
-  assert.deepEqual(await a.bridge.beeTool("a", input), first);
-  await assert.rejects(a.bridge.beeTool("b", input));
-  await assert.rejects(a.bridge.beeTool("a", { ...input, bot: "worker" }));
-  assert.equal(a.targets.length, 2);
+  a.terminal[0]!();
+  await a.send({ bee_id: "worker" });
   assert.notEqual(a.targets[0], a.targets[1]);
   a.terminal[1]!();
-  a.terminal[0]!();
   await a.send({ bee_id: "worker" });
   a.terminal[2]!();
   assert.equal(a.targets[2], a.targets[1]);
@@ -33,13 +21,13 @@ test("Home, directed Bee chat, delegation, reports and cursor isolation", async 
   const log = (await a.rpc("message.list", bee)).messages;
   assert.deepEqual(
     log.map((m: any) => m.author),
-    ["beebou", "bee", "user", "bee"],
+    ["user", "bee", "user", "bee"],
   );
-  assert.equal(log[0].operation_id, undefined);
+  assert.ok(log[0].operation_id);
   const main = (await a.rpc("message.list", {})).messages;
   assert.deepEqual(
     main.map((m: any) => m.author),
-    ["user", "bee", "beebou"],
+    ["user", "beebou"],
   );
   assert.equal(main[0].message_id, home.effect.message_id);
   const page = await a.rpc("activity.list", { ...bee, limit: 2 });
@@ -48,7 +36,7 @@ test("Home, directed Bee chat, delegation, reports and cursor isolation", async 
     ...bee,
     cursor: page.next_cursor,
   });
-  assert.equal(next.items.at(-1).kind, "dispatch");
+  assert.equal(next.items.at(-1).kind, "input");
   await assert.rejects(
     a.rpc("activity.list", { cursor: page.next_cursor }),
     /cursor/,

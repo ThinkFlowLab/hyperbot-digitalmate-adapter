@@ -1,10 +1,10 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { HyperbotClient } from "../hyperbot/client.js";
 import type { AdapterStore } from "../store/sqlite-store.js";
 import type { Task, Message } from "./types.js";
-import { Hmc1ProtocolError, hashPayload, isValidId } from "./validation.js";
+import { Hmc1ProtocolError, hashPayload } from "./validation.js";
 
-export type Bee = {
+export type BotRow = {
   bee_id: string;
   name: string;
   access: "write" | "read";
@@ -13,23 +13,23 @@ export type Bee = {
 type Activity = {
   activity_id: string;
   role: "beebou" | "user" | "bee";
-  kind: "input" | "dispatch" | "report";
+  kind: "input" | "report";
   text: string;
   at: string;
   bee_id?: string;
   task_id: string;
 };
 
-export class Bees {
+export class BotDirectory {
   constructor(
     private store: AdapterStore,
     private upstream: HyperbotClient,
   ) {}
 
-  async refresh(account: string): Promise<Bee[]> {
+  async refresh(account: string): Promise<BotRow[]> {
     const bots = await this.upstream.listBots();
     const home = await this.upstream.resolveBotId();
-    const bees: Bee[] = bots
+    const rows: BotRow[] = bots
       .filter((b) => b.id !== home && !b.shared)
       .map((b) => ({
         bee_id: b.id,
@@ -37,8 +37,8 @@ export class Bees {
         access: "write",
         lifecycle: "active",
       }));
-    const current = this.store.listObjects<Bee>(account, "bee");
-    for (const bee of bees) {
+    const current = this.store.listObjects<BotRow>(account, "bee");
+    for (const bee of rows) {
       const row = current.find((c) => c.objectId === bee.bee_id);
       if (
         !row ||
@@ -48,15 +48,15 @@ export class Bees {
         this.store.upsertObject(account, "bee", bee.bee_id, bee);
     }
     for (const row of current)
-      if (!bees.some((b) => b.bee_id === row.objectId))
+      if (!rows.some((b) => b.bee_id === row.objectId))
         this.store.deleteObject(account, "bee", row.objectId);
-    return bees;
+    return rows;
   }
 
   async requireWrite(account: string, bee: string) {
     const list = await this.refresh(account);
     if (!list.some((b) => b.bee_id === bee && b.access === "write"))
-      throw new Hmc1ProtocolError("FORBIDDEN", "Unknown or unavailable Bee");
+      throw new Hmc1ProtocolError("FORBIDDEN", "Unknown or unavailable Bot");
   }
 
   add(
@@ -128,47 +128,4 @@ export class Bees {
         rows.length > limit ? scope + "." + page.at(-1)!.revision : null,
     };
   }
-
-  async authorizedParent(account: string, parent: string, bot: string) {
-    if (
-      !isValidId(parent) ||
-      !isValidId(bot) ||
-      bot !== (await this.upstream.resolveBotId())
-    )
-      throw new Error("Unbound parent");
-    const task = this.store.getObject<Task>(account, "task", "task-" + parent);
-    if (
-      !task ||
-      task.deleted ||
-      !["running", "queued", "waiting"].includes(task.value.status)
-    )
-      throw new Error("Inactive parent");
-    const source = this.store.getObject<Message>(
-      account,
-      "message",
-      task.value.source_message_id,
-    );
-    if (
-      !source ||
-      source.deleted ||
-      source.value.bee_id ||
-      source.value.author !== "user"
-    )
-      throw new Error("Not Home");
-    return source.value.message_id;
-  }
-}
-
-// Hyperbot call IDs are stable across delivery retries. Only the private tool path can supply them.
-export function dispatchId(parent: string, call: string): string {
-  const b = createHash("sha256")
-    .update(JSON.stringify([parent, call]))
-    .digest("hex");
-  return [
-    b.slice(0, 8),
-    b.slice(8, 12),
-    "4" + b.slice(13, 16),
-    "a" + b.slice(17, 20),
-    b.slice(20, 32),
-  ].join("-");
 }

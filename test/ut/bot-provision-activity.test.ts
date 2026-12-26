@@ -10,7 +10,7 @@ import { HyperbotClient } from "../../src/hyperbot/client.js";
 import { loadConfig } from "../../src/config.js";
 import { createAdapterServer } from "../../src/server.js";
 
-test("[UT] HyperbotClient auto-provisions a default Beebou bot on fresh sandbox", async () => {
+test("[UT] HyperbotClient auto-provisions a default Hyperbot bot on fresh sandbox", async () => {
   const bots: Array<{ id: string; name: string }> = [];
   let createdConvBotId = "";
 
@@ -24,7 +24,7 @@ test("[UT] HyperbotClient auto-provisions a default Beebou bot on fresh sandbox"
       return;
     }
     if (req.method === "POST" && req.url === "/v1/bots") {
-      const bot = { id: "bot-beebou-1", name: body.name };
+      const bot = { id: "bot-home-1", name: body.name };
       bots.push(bot);
       res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify(bot));
       return;
@@ -43,13 +43,13 @@ test("[UT] HyperbotClient auto-provisions a default Beebou bot on fresh sandbox"
     const client = new HyperbotClient({ apiUrl: `http://127.0.0.1:${port}`, defaultBotId: "default" });
     const conv = await client.createConversation();
     assert.equal(conv.id, "conv-1");
-    assert.equal(createdConvBotId, "bot-beebou-1");
+    assert.equal(createdConvBotId, "bot-home-1");
     assert.equal(bots.length, 1);
-    assert.equal(bots[0]?.name, "Beebou");
+    assert.equal(bots[0]?.name, "Hyperbot");
 
     // Second call reuses cached bot without creating another
     const conv2 = await client.createConversation();
-    assert.equal(conv2.botId, "bot-beebou-1");
+    assert.equal(conv2.botId, "bot-home-1");
     assert.equal(bots.length, 1);
   } finally {
     server.close();
@@ -113,8 +113,8 @@ test("[ST] Adapter handles HM-C1 activity.list over WebSocket", async () => {
   }
 });
 
-test("provision Beebou once without changing existing Bee or owner tool grants", async () => {
-  const bots = [{id:"other",name:"Research"},{id:"foreign",name:"Beebou",shared:true}];
+test("provision Hyperbot once without changing existing Bee or owner tool grants", async () => {
+  const bots = [{id:"other",name:"Research"},{id:"foreign",name:"Hyperbot",shared:true}];
   const writes: string[] = [];
   let bound: string | undefined;
   const options = {
@@ -126,6 +126,7 @@ test("provision Beebou once without changing existing Bee or owner tool grants",
       assert.equal(init?.method,"POST");
       assert.ok(new Headers(init.headers).get("idempotency-key"));
       const body=JSON.parse(String(init.body));
+      assert.equal(body.instructions, undefined);
       assert.deepEqual(body.enabledTools,["get_utc_time","ask_user","save_text_artifact"]);
       const created={id:"owned",name:body.name};
       bots.push(created);
@@ -140,4 +141,28 @@ test("provision Beebou once without changing existing Bee or owner tool grants",
   bots.pop();
   await assert.rejects(new HyperbotClient(options).resolveBotId(),/unavailable/);
   await assert.rejects(new HyperbotClient({...options,defaultBotId:"foreign"}).resolveBotId(),/unavailable/);
+});
+
+test("upgrade untouched factory profile once and preserve edited profiles", async () => {
+  for (const version of [1,2]) {
+    const bot = {id:"old",name:"Beebou",profileVersion:version,
+      instructions:"You are Beebou, the user's helpful personal assistant."};
+    let writes = 0;
+    const client = () => new HyperbotClient({apiUrl:"http://local", defaultBotId:"old", fetchImpl:async (url,init) => {
+      if (init?.method === "GET") return Response.json([bot]);
+      assert.equal(String(url),"http://local/v1/bots/old");
+      assert.equal(init?.method,"PATCH");
+      const body=JSON.parse(String(init.body));
+      assert.equal(body.expectedVersion,1);
+      assert.equal(body.name,"Hyperbot");
+      assert.equal(body.enabledTools,undefined);
+      assert.doesNotMatch(body.instructions,/beebou/i);
+      writes++;
+      Object.assign(bot,body);
+      return Response.json(bot);
+    }});
+    assert.equal(await client().resolveBotId(),"old");
+    assert.equal(await client().resolveBotId(),"old");
+    assert.equal(writes,version === 1 ? 1 : 0);
+  }
 });

@@ -1,4 +1,4 @@
-import { Bees, dispatchId } from "./bees.js";
+import { BotDirectory } from "./bot-directory.js";
 import crypto from "node:crypto";
 import type { HyperbotActionRequest, HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
@@ -57,7 +57,7 @@ export interface MessageFileResolver {
 }
 
 export class ConversationBridge {
-  readonly bees: Bees;
+  readonly directory: BotDirectory;
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
   private interactionBridge?: InteractionBridge;
@@ -85,7 +85,7 @@ export class ConversationBridge {
 
   constructor(gateway: Hmc1Gateway, hyperbot: HyperbotClient) {
     this.gateway = gateway;
-    this.bees = new Bees(gateway.store, hyperbot);
+    this.directory = new BotDirectory(gateway.store, hyperbot);
     this.hyperbot = hyperbot;
 
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
@@ -98,7 +98,7 @@ export class ConversationBridge {
     gateway.registerMethod("context.reset", (p, s) => gateway.store.transaction(() => this.handleContextReset(p, s)));
     gateway.registerMethod("history.clear", (p, s) => gateway.store.transaction(() => this.handleHistoryClear(p, s)));
     gateway.setBeforeStateSync(async accountId => {
-      await Promise.all([this.reconcilePendingReplies(accountId), this.bees.refresh(accountId).catch(() => undefined)]);
+      await Promise.all([this.reconcilePendingReplies(accountId), this.directory.refresh(accountId).catch(() => undefined)]);
     });
     gateway.registerMethod("task.clear", (p, s) => this.handleTaskClear(p, s));
   }
@@ -151,16 +151,7 @@ export class ConversationBridge {
       value.source_message_id && store.getObject<Message>(account, "message", value.source_message_id)?.value.bee_id === bee);
   }
 
-  async beeTool(account: string, input: {parent:string; bot:string; call:string; bee?:string; text?:string}) {
-    const source = await this.bees.authorizedParent(account, input.parent, input.bot);
-    if (!input.bee && !input.text) return this.bees.refresh(account);
-    if (!isValidId(input.call) || !isValidId(input.bee) || typeof input.text !== "string" ||
-        !input.text.trim() || input.text.length > 4000) throw new Error("Invalid delegation");
-    return this.handleMessageSend({operation_id:dispatchId(input.parent,input.call),bee_id:input.bee,text:input.text},
-      {accountId:account}, source);
-  }
-
-  private async handleMessageSend(params: Record<string, unknown>, session: Pick<Hmc1Session,"accountId">, parent?:string): Promise<Receipt> {
+  private async handleMessageSend(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
     assertNoUnknownKeys(params, MESSAGE_SEND_KEYS, "message.send");
     if (!isLowercaseUuidV4(params.operation_id)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
@@ -207,7 +198,7 @@ export class ConversationBridge {
       const row = this.gateway.store.getObject<Message>(session.accountId,"message",replyTo);
       if (!row || row.deleted || row.value.bee_id !== beeId) throw new Hmc1ProtocolError("NOT_FOUND","Invalid quote target");
     }
-    const begin = this.gateway.store.beginOperation(session.accountId, opId, "message.send", parent ? {...params,parent} : params);
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "message.send", params);
     if (begin.kind === "conflict") {
       throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} already used with different method or content`);
     }
@@ -233,7 +224,7 @@ export class ConversationBridge {
     const target = this.targetKey(session.accountId, beeId);
     this.dispatching.set(target, (this.dispatching.get(target) ?? 0) + 1);
     try {
-      if (beeId) await this.bees.requireWrite(session.accountId,beeId);
+      if (beeId) await this.directory.requireWrite(session.accountId,beeId);
       const artifactIds: string[] = [];
       if (fileRefs.length > 0 && this.fileResolver) {
         for (let i = 0; i < fileRefs.length; i++) {
@@ -271,14 +262,14 @@ export class ConversationBridge {
         const userMsg: Message = {
           ...(beeId ? { bee_id: beeId } : {}),
           message_id: userMessageId,
-          author: parent ? "beebou" : "user",
+          author: "user",
           text: text ?? "",
           files: fileRefs,
           created_at: dispatched.message?.createdAt ?? nowIso,
           ...(replyTo ? { reply_to: replyTo } : {}),
-          ...(parent ? {task_id:taskId} : {operation_id: opId}),
+          operation_id: opId,
         };
-        this.bees.add(session.accountId,userMsg,taskId,parent ? "dispatch" : "input");
+        this.directory.add(session.accountId,userMsg,taskId,"input");
         this.gateway.store.upsertObject(session.accountId, "message", userMessageId, userMsg);
 
         const initialReply: Reply = {
@@ -291,10 +282,10 @@ export class ConversationBridge {
 
         const taskObj: Task = {
           task_id: taskId,
-          bee_id: beeId ?? this.hyperbot.defaultBotId,
+          bee_id: beeId ?? run.botId ?? this.hyperbot.defaultBotId,
           title: (text ?? "").slice(0, 80) || "Task",
           run_id: run.id,
-          source_message_id: parent ?? userMessageId,
+          source_message_id: userMessageId,
           status: run.state === "queued" ? "queued" : "running",
           available_actions: ["steer", "stop"],
           files: fileRefs,
@@ -428,13 +419,7 @@ export class ConversationBridge {
           task_id: record.task_id,
         };
         this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
-        this.bees.add(record.account_id,assistantMsg,record.task_id,"report");
-        const input = store.getObject<Message>(record.account_id,"message",record.source_message_id);
-        if (input?.value.author === "beebou" && record.bee_id) {
-          const {bee_id,reply_to,...report} = assistantMsg;
-          const id = "report-" + record.run_id;
-          store.upsertObject(record.account_id,"message",id,{...report,message_id:id});
-        }
+        this.directory.add(record.account_id,assistantMsg,record.task_id,"report");
       }
 
       if (outcome === "failed") {
@@ -743,7 +728,7 @@ export class ConversationBridge {
     if (params.limit !== undefined && (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > 100)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "limit must be an integer between 1 and 100");
     }
-    return this.bees.list(session.accountId,params);
+    return this.directory.list(session.accountId,params);
   }
 
   private handleMessageList(params: Record<string, unknown>, session: Hmc1Session) {

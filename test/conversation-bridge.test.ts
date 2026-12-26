@@ -572,7 +572,7 @@ test("reply.stop and failed runs after partial stream do not persist assistant m
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/bots") {
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{ id: "bot-1", name: "Beebou" }]));
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{ id: "bot-1", name: "Hyperbot" }]));
       return;
     }
     if (req.method === "POST" && url.pathname === "/v1/conversations") {

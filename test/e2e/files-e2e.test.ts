@@ -171,7 +171,7 @@ test("[E2E] message.send with files uploads artifacts to Hyperbot, passes artifa
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/bots") {
-      res.writeHead(200).end(JSON.stringify([{ id: "default", name: "Beebou" }]));
+      res.writeHead(200).end(JSON.stringify([{ id: "default", name: "Hyperbot" }]));
       return;
     }
     if (req.method === "POST" && url.pathname === "/v1/artifacts/uploads") {
