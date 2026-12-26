@@ -11,6 +11,7 @@ function team() {
     groups = 0,
     extra = false, removed = false;
   let stage = "succeeded";
+  let preview: {outputRevision:number; outputPreview:string} | undefined;
   const submissions: string[] = [];
   const fetchImpl: typeof fetch = async (url, init) => {
     const path = new URL(String(url)).pathname;
@@ -50,7 +51,8 @@ function team() {
       id: "r" + seq,
       groupId,
       botId: "default",
-      state: delegated && !done ? "waiting_child" : "succeeded",
+      state: delegated && !done ? "waiting_child" : preview ? "running" : "succeeded",
+      ...preview,
       output: "private notes",
       childRunId: delegated ? "child" : null,
     };
@@ -92,6 +94,10 @@ function team() {
   return {
     fetchImpl,
     submissions,
+    preview(outputRevision:number, outputPreview:string) {
+      preview = {outputRevision, outputPreview};
+    },
+    completeDirect() { preview = undefined; },
     delegate() {
       stage = "running";
     },
@@ -305,4 +311,43 @@ test("roster status uses all live work and dispatch order, respects account, cle
   assert.equal(a.store.getObject("a","task","x"), null);
   save("new","stopped");
   assert.equal(status(), "idle");
+});
+
+test("native Home streams only newer public previews and stops on handoff or final reply", async t => {
+  for (const delegate of [true,false]) {
+    const mock = team();
+    const x = fixture(":memory:", mock.fetchImpl);
+    t.after(() => x.close());
+    const frames:Record<string,unknown>[] = [];
+    x.gateway.emitEvent = (account,event,data) => {
+      if (event === "message.delta") {
+        assert.equal(account,"a");
+        frames.push(data);
+      }
+    };
+    const operation_id = crypto.randomUUID();
+    const reply = () => x.rpc("reply.get",{send_operation_id:operation_id});
+    mock.preview(3,"Draft");
+    await x.send({operation_id});
+    assert.equal((await reply()).status,"streaming");
+    mock.preview(2,"stale");
+    await reply();
+    mock.preview(5,"Draft revised");
+    await reply();
+    await reply();
+    if (delegate) {
+      mock.delegate();
+      mock.preview(6,"private");
+      await reply();
+      mock.finish();
+    }
+    mock.completeDirect();
+    await reply();
+    mock.preview(7,"late");
+    await reply();
+    assert.deepEqual(frames.map(f=>[f.seq,f.text]), [[1,"Draft"],[2,"Draft revised"]]);
+    assert.ok(frames.every(f=>f.send_operation_id===operation_id && f.message_id===frames[0]!.message_id));
+    assert.equal((await reply()).status,"completed");
+    assert.ok(x.store.listObjects("a","message").every(m=>!String(m.value.text).includes("Draft")));
+  }
 });

@@ -11,6 +11,7 @@ import type { Context, FileRef, Message, Reply, Task } from "./types.js";
 // Only Hyperbot creates work. Project public group messages, never coordination notes or run.output.
 export class GroupObserver {
   private closed = false;
+  private previews = new Map<string, { revision: number; seq: number; growing: boolean }>();
   private active = new Map<string, Promise<void>>();
   private timers = new Map<string, NodeJS.Timeout>();
   constructor(
@@ -33,6 +34,7 @@ export class GroupObserver {
     this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    this.previews.clear();
   }
   resume(account: string) {
     for (const t of this.gateway.store.pendingTurns(account))
@@ -47,10 +49,11 @@ export class GroupObserver {
       .catch(() => false)
       .then((done) => {
         this.active.delete(t.root);
+        if (done || this.closed) this.previews.delete(t.root);
         if (!done && !this.closed)
           this.timers.set(
             t.root,
-            setTimeout(() => void this.refresh(t), 1500).unref(),
+            setTimeout(() => void this.refresh(t), this.previews.get(t.root)?.growing ? 350 : 1500).unref(),
           );
       });
     this.active.set(t.root, work);
@@ -103,6 +106,25 @@ export class GroupObserver {
       reply &&
       !reply.deleted &&
       ["waiting", "streaming"].includes(reply.value.status);
+    // Forward only the host's public preview. Raw output and the contents
+    // of a delegated stage may include private coordination notes.
+    const previous = this.previews.get(t.root);
+    if (previous) previous.growing = false;
+    if (pending && runs.length === 1 && root.state === "running" && !root.parentRunId && !root.childRunId
+        && reply.value.source_message_id === source && reply.value.message_id && root.outputPreview
+        && typeof root.outputRevision === "number" && Number.isSafeInteger(root.outputRevision)) {
+      if (root.outputRevision > (previous?.revision ?? 0)) {
+        const seq = (previous?.seq ?? 0) + 1;
+        this.previews.set(t.root, {revision:root.outputRevision, seq, growing:true});
+        if (reply.value.status === "waiting") {
+          store.upsertObject(a, "reply", op, {...reply.value, status:"streaming"});
+        }
+        this.gateway.emitEvent(a, "message.delta", {
+          message_id:reply.value.message_id, send_operation_id:op, seq, text:root.outputPreview,
+        });
+      }
+
+    }
     const published = messages.filter(
       (m) =>
         (m.runId === root.id
