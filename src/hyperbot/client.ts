@@ -234,10 +234,13 @@ export class HyperbotClient {
   async uploadArtifact(input: {
     name: string;
     bytes: Buffer | Uint8Array;
+    groupId?: string;
     idempotencyKey: string;
   }): Promise<{ id: string; name?: string; mediaType?: string; size?: number }> {
     if (input.bytes.byteLength > maxUploadBytes) throw new Hmc1ProtocolError("TOO_LARGE", "Attachment exceeds 8 MiB");
-    const res = await this.fetchImpl(`${this.apiUrl}/v1/artifacts/uploads`, {
+    if (input.groupId !== undefined) await this.checkedTeamHome(input.groupId);
+    const query = input.groupId === undefined ? "" : "?groupId=" + encodeURIComponent(input.groupId);
+    const res = await this.fetchImpl(`${this.apiUrl}/v1/artifacts/uploads${query}`, {
       method: "POST",
       headers: this.headers({
         "content-type": "application/octet-stream",
@@ -321,14 +324,20 @@ export class HyperbotClient {
     return actors;
   }
 
-  async sendTeamMessage(groupId:string, input: Parameters<HyperbotClient["sendMessage"]>[1]) {
+  private async checkedTeamHome(groupId: string): Promise<string> {
     const home = await this.resolveBotId();
-    const group = "/v1/groups/" + encodeURIComponent(groupId);
     const members = await this.teamMembers(groupId, home);
     if (members.size) {
       const owned = new Set((await this.listBots()).filter(b => !b.shared).map(b => b.id));
       for (const id of members) if (!owned.has(id)) throw new Hmc1ProtocolError("FORBIDDEN", "Invalid team member");
     }
+    return home;
+  }
+
+  async sendTeamMessage(groupId:string, input: Parameters<HyperbotClient["sendMessage"]>[1]) {
+    // Membership may change after the last file upload.
+    const home = await this.checkedTeamHome(groupId);
+    const group = "/v1/groups/" + encodeURIComponent(groupId);
     const message = {
       input:input.text, mentionedBotIds:[home], artifactIds:input.artifactIds,replyToMessageId:input.replyToMessageId
     };
