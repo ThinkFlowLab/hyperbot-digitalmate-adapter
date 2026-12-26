@@ -167,24 +167,46 @@ test("upgrade untouched factory profile once and preserve edited profiles", asyn
   }
 });
 
-test("only replace the original automatic Home instructions, preserving edits and grants", async () => {
+test("automatic Home creation uses the server profile without a routing policy", async () => {
+  const keys: string[] = [];
+  const client = new HyperbotClient({apiUrl:"http://local", initialTools:[], fetchImpl:async (url, init) => {
+    if (String(url).endsWith("/capabilities")) return Response.json({features:["automatic-teams"]});
+    if (init?.method === "GET") return Response.json([]);
+    assert.equal(init?.method,"POST");
+    assert.deepEqual(JSON.parse(String(init.body)),{name:"Hyperbot",enabledTools:[]});
+    keys.push(new Headers(init.headers).get("idempotency-key")!);
+    return Response.json({id:"owned"});
+  }});
+  assert.deepEqual(await Promise.all([client.resolveBotId(),client.resolveBotId()]),["owned","owned"]);
+  assert.deepEqual(keys,["digitalmate-auto-home-v3"]);
+});
+
+test("retire only unedited automatic factory policies once, preserving permissions", async () => {
   const prior = "Answer simple requests directly. For complex multi-step work or independent review, use delegate once with the best matching specialist. Use an auto- capability if no current teammate fits. Never expose internal IDs or claim to have delegated without calling the tool.";
-  for (const [version, instructions, changed] of [[1,prior,true],[2,prior,false],[1,"custom",false]] as const) {
-    const home = {name:"Hyperbot", id:"home", profileVersion:version, instructions};
+  const recent = "Answer simple requests directly. For complex multi-step work or independent review, use native delegate once. Compare eligible roles by purpose, reuse a suitable specialist or define one for the work. Continue the matching project for follow-ups. Keep unrelated projects separate. Never expose internal IDs or claim to have delegated without calling the tool.";
+  for (const [version, instructions, name, automatic, changed] of [
+    [1, prior, "Hyperbot", true, true], [1, recent, "Hyperbot", true, true],
+    [2, prior, "Hyperbot", true, false], [2, recent, "Hyperbot", true, false],
+    [1, recent + " Custom", "Hyperbot", true, false], [1, recent, "Mine", true, false],
+    [1, recent, "Hyperbot", false, false],
+  ] as const) {
+    const home = {name, id:"home", profileVersion:version, instructions};
     let writes = 0;
-    const client = new HyperbotClient({apiUrl:"http://local", fetchImpl:async (url, init) => {
-      if (String(url).endsWith("/capabilities")) return Response.json({features:["automatic-teams"]});
-      if (init?.method === "GET") return Response.json([home]);
-      assert.equal(init?.method,"PATCH");
-      const body = JSON.parse(String(init.body));
-      assert.deepEqual(Object.keys(body).sort(), ["expectedVersion","instructions"]);
-      assert.equal(body.expectedVersion,1);
-      assert.match(body.instructions,/project/);
-      assert.doesNotMatch(body.instructions,/auto-/);
-      writes++;
-      return Response.json(home);
-    }});
-    assert.equal(await client.resolveBotId(), "home");
+    const client = () => new HyperbotClient({apiUrl:"http://local",
+      homeBinding:{homeBot:()=>"home",bindHomeBot:()=>{}},
+      fetchImpl:async (url, init) => {
+        if (String(url).endsWith("/capabilities")) return Response.json({features:automatic ? ["automatic-teams"] : []});
+        if (init?.method === "GET") return Response.json([home]);
+        assert.equal(init?.method,"PATCH");
+        const body = JSON.parse(String(init.body));
+        assert.deepEqual(body, {expectedVersion:1, instructions: "Help the user with their requests. Ask a short question when an important detail is missing."});
+        assert.doesNotMatch(body.instructions,/delegate|auto-|project/);
+        writes++;
+        Object.assign(home, body);
+        return Response.json(home);
+      }});
+    assert.equal(await client().resolveBotId(), "home");
+    assert.equal(await client().resolveBotId(), "home");
     assert.equal(writes, Number(changed));
   }
 });

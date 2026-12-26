@@ -87,9 +87,13 @@ export interface HyperbotClientOptions {
 
 export const TERMINAL_RUN_STATES = new Set(["succeeded", "completed", "failed", "cancelled", "interrupted"]);
 
-// Exact migration marker for the unedited automatic Home shipped before dynamic roles.
-const previousTeamHome = "Answer simple requests directly. For complex multi-step work or independent review, use delegate once with the best matching specialist. Use an auto- capability if no current teammate fits. Never expose internal IDs or claim to have delegated without calling the tool.";
-const teamHome = "Answer simple requests directly. For complex multi-step work or independent review, use native delegate once. Compare eligible roles by purpose, reuse a suitable specialist or define one for the work. Continue the matching project for follow-ups. Keep unrelated projects separate. Never expose internal IDs or claim to have delegated without calling the tool.";
+// Read-only migration signatures. Never send these policies to a Bot.
+const retiredAutomaticPrompts = new Set([
+  "Answer simple requests directly. For complex multi-step work or independent review, use delegate once with the best matching specialist. Use an auto- capability if no current teammate fits. Never expose internal IDs or claim to have delegated without calling the tool.",
+  "Answer simple requests directly. For complex multi-step work or independent review, use native delegate once. Compare eligible roles by purpose, reuse a suitable specialist or define one for the work. Continue the matching project for follow-ups. Keep unrelated projects separate. Never expose internal IDs or claim to have delegated without calling the tool.",
+]);
+// PATCH requires an explicit replacement. New profiles inherit the server default.
+const neutralInstructions = "Help the user with their requests. Ask a short question when an important detail is missing.";
 
 export class HyperbotClient {
   sdk?: RuntimeSdk;
@@ -194,17 +198,16 @@ export class HyperbotClient {
       home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
         name: "Hyperbot",
         enabledTools: this.initialTools,
-        ...(automatic ? {instructions: teamHome} : {}),
-      }, {"idempotency-key":automatic ? "digitalmate-auto-home-v2" : "digitalmate-home-v2"});
+      }, {"idempotency-key":automatic ? "digitalmate-auto-home-v3" : "digitalmate-home-v2"});
     } else if (home.name === "Hyperbot" && home.profileVersion === 1 &&
-               home.instructions === previousTeamHome && await this.automaticTeams()) {
+               retiredAutomaticPrompts.has(home.instructions ?? "") && await this.automaticTeams()) {
       await this.requestJson("PATCH", "/v1/bots/" + encodeURIComponent(home.id), {
-        expectedVersion: home.profileVersion, instructions: teamHome,
+        expectedVersion: home.profileVersion, instructions: neutralInstructions,
       });
     } else if (factoryProfile(home)) {
       await this.requestJson("PATCH", "/v1/bots/" + encodeURIComponent(home.id), {
         name: "Hyperbot", expectedVersion: home.profileVersion,
-        instructions: "Help the user with their requests. Ask a short question when an important detail is missing.",
+        instructions: neutralInstructions,
       });
     }
     this.homeBinding?.bindHomeBot(home.id);
