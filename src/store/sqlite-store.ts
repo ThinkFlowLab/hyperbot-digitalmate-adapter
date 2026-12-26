@@ -63,6 +63,9 @@ export class AdapterStore {
         revision INTEGER NOT NULL DEFAULT 0
       );
 
+      CREATE TABLE IF NOT EXISTS home_bot (
+        slot INTEGER PRIMARY KEY CHECK(slot=1), bot_id TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS conversation_bindings (
         account_id TEXT NOT NULL, target TEXT NOT NULL, bot_id TEXT NOT NULL,
         generation INTEGER NOT NULL, creation_key TEXT NOT NULL UNIQUE,
@@ -112,6 +115,15 @@ export class AdapterStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  // The workspace, like the upstream database, belongs to one activated owner.
+  homeBot(): string | undefined {
+    return this.db.prepare("SELECT bot_id FROM home_bot WHERE slot=1").get()?.bot_id as string | undefined;
+  }
+
+  bindHomeBot(botId: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO home_bot VALUES (1, ?)").run(botId);
   }
 
   // Persist the key before the HTTP call, including across a lost creation response.
