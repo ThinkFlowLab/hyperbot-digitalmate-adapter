@@ -14,15 +14,21 @@ function team() {
   const fetchImpl: typeof fetch = async (url, init) => {
     const path = new URL(String(url)).pathname;
     const response = Response.json;
+    if (path === "/v1/capabilities") return response({features:["automatic-teams"]});
     if (path === "/v1/bots")
-      return response([{ id: "default" }, { id: "reviewer" }]);
-    if (path === "/v1/groups") return response({ id: "g" + ++groups });
-    if (init?.method === "PUT") return new Response(null, { status: 204 });
+      return response([{ id: "default" }, ...(seq && stage !== "succeeded" ? [{ id: "reviewer" }] : [])]);
+    if (path === "/v1/groups/automatic") {
+      const key = new Headers(init?.headers).get("idempotency-key")!;
+      assert.ok(key);
+      assert.deepEqual(JSON.parse(String(init?.body)), {name:"Home " + key.slice(0,8),homeBotId:"default"});
+      return response({ id: "g" + ++groups });
+    }
+    assert.notEqual(init?.method, "PUT");
     if (path.endsWith("/members"))
       return response([
         { kind: "user", id: "a" },
         { kind: "bot", id: "default" },
-        { kind: "bot", id: "reviewer" },
+        ...(seq && stage !== "succeeded" ? [{ kind: "bot", id: "reviewer" }] : []),
         ...(extra ? [{ kind: "user", id: "other" }] : []),
       ]);
     const groupId = path.split("/")[3]!;
@@ -98,7 +104,7 @@ function team() {
 }
 test("native team keeps simple answers task-free, rotates on reset and rejects membership drift", async (t) => {
   const mock = team();
-  const a = fixture(":memory:", mock.fetchImpl, ["reviewer"]);
+  const a = fixture(":memory:", mock.fetchImpl);
   t.after(() => a.close());
   for (let i = 1; i <= 2; i++) {
     const operation_id = crypto.randomUUID();
@@ -126,7 +132,7 @@ test("native handoff survives restart without another send or importing private 
   const mock = team();
   mock.delegate();
   const file = join(mkdtempSync(join(tmpdir(), "team-")), "state.db");
-  const a = fixture(file, mock.fetchImpl, ["reviewer"]);
+  const a = fixture(file, mock.fetchImpl);
   const op = crypto.randomUUID();
   await a.send({ operation_id: op });
   const r = await a.rpc("reply.get", { send_operation_id: op });
@@ -139,7 +145,7 @@ test("native handoff survives restart without another send or importing private 
   assert.equal(a.store.listObjects("a", "message").length, 1);
   a.close();
   mock.finish();
-  const b = fixture(file, mock.fetchImpl, ["reviewer"]);
+  const b = fixture(file, mock.fetchImpl);
   t.after(() => b.close());
   await b.bridge.reconcilePendingReplies("a");
   await new Promise((resolve) => setImmediate(resolve));
@@ -167,4 +173,34 @@ test("native handoff survives restart without another send or importing private 
   );
   assert.equal(b.store.listObjects("other", "message").length, 0);
   assert.deepEqual(mock.submissions, ["g1"]);
+});
+
+test("automatic capabilities share a request, retry errors and never silently downgrade on server failure", async () => {
+  let calls = 0;
+  const a = fixture(":memory:", async (url) => {
+    assert.equal(new URL(String(url)).pathname, "/v1/capabilities");
+    if (++calls === 1) return new Response(null, {status:503});
+    return Response.json({features:["automatic-teams"]});
+  });
+  try {
+    await assert.rejects(a.client.automaticTeams(), /503/);
+    const results = await Promise.all([a.client.automaticTeams(), a.client.automaticTeams()]);
+    assert.deepEqual(results, [true, true]);
+    assert.equal(calls, 2);
+  } finally { a.close(); }
+});
+
+test("Home never submits to a group containing an unknown or shared specialist", async () => {
+  for (const foreign of [[], [{id:"other",shared:true}]]) {
+    const a = fixture(":memory:", async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      assert.equal(init?.method, "GET");
+      if (path === "/v1/bots") return Response.json([{id:"default"}, ...foreign]);
+      assert.equal(path, "/v1/groups/g/members");
+      return Response.json([{kind:"user",id:"a"},{kind:"bot",id:"default"},{kind:"bot",id:"other"}]);
+    });
+    try {
+      await assert.rejects(a.client.sendTeamMessage("g",{text:"private",idempotencyKey:"k"}), /Invalid team member/);
+    } finally { a.close(); }
+  }
 });

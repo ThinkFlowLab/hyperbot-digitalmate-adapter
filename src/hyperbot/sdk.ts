@@ -15,6 +15,7 @@ type Input = {
   mentionedBotIds?: string[];
 };
 export interface RuntimeSdk {
+  createAutomaticTeam?(name: string, homeBotId: string, key: string): Promise<{ id: string }>;
   createConversation(
     id: string,
     key?: string,
@@ -58,8 +59,8 @@ export async function connectSdk(
   const manifest = join(root, "package.json");
   if (!dir && !existsSync(manifest)) return undefined;
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-  if (pkg.name !== "@hyperbot/sdk" || pkg.version !== "0.0.3")
-    throw Error("Expected @hyperbot/sdk 0.0.3");
+  if (pkg.name !== "@hyperbot/sdk" || !["0.0.3", "0.0.4"].includes(pkg.version))
+    throw Error("Expected @hyperbot/sdk 0.0.3 or 0.0.4");
   const { HyperbotClient } = await import(
     pathToFileURL(join(root, "dist/index.js")).href
   );

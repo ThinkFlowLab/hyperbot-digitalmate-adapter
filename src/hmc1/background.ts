@@ -125,7 +125,7 @@ export class BackgroundFeed {
     if (target !== "home" && target !== "bee:" + botId) return advance();
     if (
       target === "home" &&
-      (store.homeBot() !== botId || this.client.teamBotIds.length)
+      (store.homeBot() !== botId || await this.client.automaticTeams())
     )
       return advance();
     const sdk = this.client.sdk!;

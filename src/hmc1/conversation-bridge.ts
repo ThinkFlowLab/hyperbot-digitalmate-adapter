@@ -142,8 +142,8 @@ export class ConversationBridge {
   private async ensureConversation(accountId: string, beeId?: string): Promise<string> {
     const ctx = this.ensureContext(accountId, beeId);
     const botId = await this.hyperbot.resolveBotId(beeId);
-    const team = !beeId && this.hyperbot.teamBotIds.length > 0;
-    const target = team ? JSON.stringify(["group",this.hyperbot.teamBotIds]) : ctx.context_id;
+    const team = !beeId && await this.hyperbot.automaticTeams();
+    const target = team ? "automatic-home" : ctx.context_id;
     const binding = this.gateway.store.conversationBinding(accountId, target, botId, ctx.generation);
     if (binding.conversation_id) return binding.conversation_id;
     const key = binding.creation_key;
@@ -255,7 +255,7 @@ export class ConversationBridge {
       }
 
       const conversationId = await this.ensureConversation(session.accountId, beeId);
-      const team = !beeId && this.hyperbot.teamBotIds.length > 0;
+      const team = !beeId && await this.hyperbot.automaticTeams();
       const send = team ? this.hyperbot.sendTeamMessage : this.hyperbot.sendMessage;
       const dispatched = await send.call(this.hyperbot,conversationId, {
         text: text ?? "",
@@ -310,7 +310,7 @@ export class ConversationBridge {
           files: fileRefs,
         };
         if (team) store.trackTurn({account:session.accountId,op:opId,groupId:conversationId,source:userMessageId,
-          root:run.id,home:run.botId!,team:this.hyperbot.teamBotIds});
+          root:run.id,home:run.botId!});
         else this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
 
         const ctx = this.ensureContext(session.accountId, beeId);
