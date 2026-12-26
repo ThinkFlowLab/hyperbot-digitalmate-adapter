@@ -44,4 +44,14 @@ Tracked in #1.
 
 ## Status
 
-Planning. No adapter code yet.
+The adapter implements the HM-C1 sandbox surface. Deployment validation is tracked in #9.
+
+## Beebou and Bees
+
+The adapter binds one owner Beebou per sandbox. Use HYPERBOT_DEFAULT_BOT_ID to pin an existing Bot. Fresh homes start with get_utc_time, ask_user and save_text_artifact. DIGITALMATE_INITIAL_TOOLS overrides that comma-separated list on creation only. Existing tool settings are preserved.
+
+Other owned Bots appear as persistent Bees in state.sync. A directed message uses bee_id and an independent conversation. Private Hyperbot specialists stay private. Shared Bots are excluded until their mobile access policy is configured. Each timeline has its own generation. Reset keeps its history, while clear retires its visible messages and replies. Both select a new upstream conversation. Earlier installations without a persisted binding begin a fresh conversation on first use.
+
+For a **managed** Hyperbot server, set DIGITALMATE_BEE_DISPATCH=1 to load the scoped delegation extension. Use the Hyperbot image entrypoint or launch the server from its compiled workspace root. The adapter adds the extension to the existing profile and creates a private Unix socket. Beebou can call list_bees and request dispatch_bee with an assignment. The normal Hyperbot write approval displays the target and task. The Bee receives the approved assignment in its own timeline. Its result also appears on Home. Stopping the Home reply leaves independently dispatched work under task.control.
+
+The extension requires both processes to run as the same owner and share a filesystem. An externally managed API still supports directed chat without this extension. A returned dispatch receipt acknowledges the assignment. The separate Bee Run determines completion.

@@ -84,6 +84,8 @@ export class HyperbotUpstream {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
+  extensionEnv: Record<string,string> = {};
+
   getAppliedModelEnv(): Record<string, string> | null {
     return this.appliedModelEnv ? { ...this.appliedModelEnv } : null;
   }
@@ -99,6 +101,7 @@ export class HyperbotUpstream {
         env: {
           ...process.env,
           ...modelEnv,
+          ...this.extensionEnv,
         },
       });
       this.child.once("exit", () => {

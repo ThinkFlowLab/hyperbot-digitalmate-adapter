@@ -6,6 +6,7 @@ export interface AdapterConfig {
   workspaceDir: string;
   adapterStateDir: string;
   twoStageActivation: boolean;
+  beeDispatch?: boolean;
   clientAuth: string | undefined;
   secretStore: string | undefined;
   cryptoUrl: string | undefined;
@@ -133,6 +134,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
     workspaceDir,
     adapterStateDir,
     twoStageActivation,
+    beeDispatch: env.DIGITALMATE_BEE_DISPATCH === "1",
     clientAuth,
     secretStore,
     cryptoUrl,
