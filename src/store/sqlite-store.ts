@@ -63,6 +63,13 @@ export class AdapterStore {
         revision INTEGER NOT NULL DEFAULT 0
       );
 
+      CREATE TABLE IF NOT EXISTS conversation_bindings (
+        account_id TEXT NOT NULL, target TEXT NOT NULL, bot_id TEXT NOT NULL,
+        generation INTEGER NOT NULL, creation_key TEXT NOT NULL UNIQUE,
+        conversation_id TEXT UNIQUE,
+        PRIMARY KEY(account_id, target, bot_id, generation)
+      );
+
       CREATE TABLE IF NOT EXISTS operations (
         account_id TEXT NOT NULL,
         operation_id TEXT NOT NULL,
@@ -89,6 +96,32 @@ export class AdapterStore {
       CREATE INDEX IF NOT EXISTS idx_projections_account_rev
         ON projections (account_id, revision);
     `);
+  }
+
+  transaction<T>(body: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = body();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // Persist the key before the HTTP call, including across a lost creation response.
+  conversationBinding(account: string, target: string, bot: string, generation: number) {
+    this.db.prepare(`INSERT OR IGNORE INTO conversation_bindings
+      (account_id, target, bot_id, generation, creation_key) VALUES (?, ?, ?, ?, ?)`)
+      .run(account, target, bot, generation, crypto.randomUUID());
+    return this.db.prepare(`SELECT creation_key, conversation_id FROM conversation_bindings
+      WHERE account_id=? AND target=? AND bot_id=? AND generation=?`)
+      .get(account, target, bot, generation) as { creation_key: string; conversation_id: string | null };
+  }
+
+  bindConversation(key: string, id: string): void {
+    this.db.prepare("UPDATE conversation_bindings SET conversation_id=? WHERE creation_key=?").run(id, key);
   }
 
   private nextRevision(accountId: string): number {

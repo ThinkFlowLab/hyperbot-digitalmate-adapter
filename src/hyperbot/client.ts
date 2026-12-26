@@ -215,9 +215,10 @@ export class HyperbotClient {
     }
   }
 
-  async createConversation(botId?: string): Promise<{ id: string; botId: string }> {
+  async createConversation(botId?: string, creationKey?: string): Promise<{ id: string; botId: string }> {
     const resolvedBotId = await this.resolveBotId(botId);
-    return this.requestJson("POST", "/v1/conversations", { botId: resolvedBotId });
+    return this.requestJson("POST", "/v1/conversations", { botId: resolvedBotId },
+      creationKey ? { "idempotency-key": creationKey } : undefined);
   }
 
   async uploadArtifact(input: {

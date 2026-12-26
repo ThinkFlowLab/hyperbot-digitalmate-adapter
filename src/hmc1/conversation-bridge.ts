@@ -60,7 +60,8 @@ export class ConversationBridge {
   private interactionBridge?: InteractionBridge;
   private fileResolver?: MessageFileResolver;
   private onRunCompleted?: (accountId: string, info: { runId: string; taskId: string; messageId: string; outcome: "completed" | "failed" | "cancelled" }) => void;
-  private readonly conversations = new Map<string, string>(); // accountId:target -> conversationId
+  private readonly creating = new Map<string, Promise<string>>();
+  private readonly dispatching = new Map<string, number>();
   private readonly requests = new Map<string, RequestRecord>(); // accountId:sendOpId -> record
   private readonly activeStreams = new Map<string, AbortController>();
   private readonly reconciling = new Map<string, Promise<void>>(); // runId -> controller
@@ -90,14 +91,14 @@ export class ConversationBridge {
     gateway.registerMethod("reply.get", (p, s) => this.handleReplyGet(p, s));
     gateway.registerMethod("reply.stop", (p, s) => this.handleReplyStop(p, s));
     gateway.registerMethod("task.control", (p, s) => this.handleTaskControl(p, s));
-    gateway.registerMethod("context.reset", (p, s) => this.handleContextReset(p, s));
-    gateway.registerMethod("history.clear", (p, s) => this.handleHistoryClear(p, s));
+    gateway.registerMethod("context.reset", (p, s) => gateway.store.transaction(() => this.handleContextReset(p, s)));
+    gateway.registerMethod("history.clear", (p, s) => gateway.store.transaction(() => this.handleHistoryClear(p, s)));
     gateway.setBeforeStateSync((accountId) => this.reconcilePendingReplies(accountId));
     gateway.registerMethod("task.clear", (p, s) => this.handleTaskClear(p, s));
   }
 
   private targetKey(accountId: string, beeId?: string): string {
-    return `${accountId}:${beeId ?? "home"}`;
+    return JSON.stringify([accountId, this.contextIdFor(beeId)]);
   }
 
   private contextIdFor(beeId?: string): string {
@@ -121,12 +122,27 @@ export class ConversationBridge {
   }
 
   private async ensureConversation(accountId: string, beeId?: string): Promise<string> {
-    const key = this.targetKey(accountId, beeId);
-    const existing = this.conversations.get(key);
-    if (existing) return existing;
-    const created = await this.hyperbot.createConversation(beeId ?? this.hyperbot.defaultBotId);
-    this.conversations.set(key, created.id);
-    return created.id;
+    const ctx = this.ensureContext(accountId, beeId);
+    const botId = await this.hyperbot.resolveBotId(beeId);
+    const binding = this.gateway.store.conversationBinding(accountId, ctx.context_id, botId, ctx.generation);
+    if (binding.conversation_id) return binding.conversation_id;
+    const key = binding.creation_key;
+    const pending = this.creating.get(key);
+    if (pending) return pending;
+    const work = this.hyperbot.createConversation(botId, key).then((conversation) => {
+      this.gateway.store.bindConversation(key, conversation.id);
+      return conversation.id;
+    }).finally(() => this.creating.delete(key));
+    this.creating.set(key, work);
+    return work;
+  }
+
+  private busy(account: string, bee?: string): boolean {
+    if (this.dispatching.has(this.targetKey(account, bee))) return true;
+    const store = this.gateway.store;
+    return store.listObjects<Reply>(account, "reply").some(({ value }) =>
+      (value.status === "waiting" || value.status === "streaming") &&
+      value.source_message_id && store.getObject<Message>(account, "message", value.source_message_id)?.value.bee_id === bee);
   }
 
   private async handleMessageSend(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
@@ -179,6 +195,8 @@ export class ConversationBridge {
       return begin.receipt;
     }
 
+    const target = this.targetKey(session.accountId, beeId);
+    this.dispatching.set(target, (this.dispatching.get(target) ?? 0) + 1);
     try {
       const artifactIds: string[] = [];
       if (fileRefs.length > 0 && this.fileResolver) {
@@ -262,7 +280,7 @@ export class ConversationBridge {
         attempt: run.attempt ?? 1,
         status: "pending",
       };
-      this.requests.set(`${session.accountId}:${opId}`, reqRecord);
+      this.requests.set(JSON.stringify([session.accountId, opId]), reqRecord);
 
       const receipt: Receipt = {
         operation_id: opId,
@@ -292,6 +310,10 @@ export class ConversationBridge {
       };
       this.gateway.store.saveOperationReceipt(session.accountId, rejected);
       return rejected;
+    } finally {
+      const remaining = this.dispatching.get(target)! - 1;
+      if (remaining) this.dispatching.set(target, remaining);
+      else this.dispatching.delete(target);
     }
   }
 
@@ -392,7 +414,7 @@ export class ConversationBridge {
     const reply = replyObj.value;
     if (reply.status !== "waiting" && reply.status !== "streaming") return;
 
-    const key = `${accountId}:${sendOpId}`;
+    const key = JSON.stringify([accountId, sendOpId]);
     const inFlight = this.reconciling.get(key);
     if (inFlight) {
       await inFlight;
@@ -756,8 +778,8 @@ export class ConversationBridge {
     const sendOpId = params.send_operation_id;
     await this.reconcileReply(session.accountId, sendOpId);
     const reply = this.gateway.store.getObject<Reply>(session.accountId, "reply", sendOpId);
-    const rec = this.requests.get(`${session.accountId}:${sendOpId}`);
-    if (!reply && !rec) {
+    const rec = this.requests.get(JSON.stringify([session.accountId, sendOpId]));
+    if (reply?.deleted || (!reply && !rec)) {
       throw new Hmc1ProtocolError("NOT_FOUND", `Request ${sendOpId} not found`);
     }
     const replyVal = reply?.value;
@@ -806,7 +828,7 @@ export class ConversationBridge {
     }
     if (begin.kind === "replay") return begin.receipt;
 
-    const rec = this.requests.get(`${session.accountId}:${sendOpId}`);
+    const rec = this.requests.get(JSON.stringify([session.accountId, sendOpId]));
     if (!rec) {
       throw new Hmc1ProtocolError("NOT_FOUND", `Active reply for ${sendOpId} not found`);
     }
@@ -932,8 +954,8 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("STALE_TARGET", `Expected generation ${params.expected_generation}, actual ${ctx.generation}`);
     }
 
+    if (this.busy(session.accountId, beeId)) throw new Hmc1ProtocolError("BUSY", "Reply still pending");
     const nextGen = ctx.generation + 1;
-    this.conversations.delete(this.targetKey(session.accountId, beeId));
     this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
       ...ctx,
       generation: nextGen,
@@ -987,6 +1009,15 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("NOT_FOUND", `Message ${through} not found`);
     }
 
+    if (this.busy(session.accountId, beeId)) throw new Hmc1ProtocolError("BUSY", "Reply still pending");
+    if (targetIdx !== msgs.length - 1) throw new Hmc1ProtocolError("STALE_TARGET", "Newer messages exist");
+    const ids = new Set(msgs.map((row) => row.objectId));
+    for (const { objectId, value } of this.gateway.store.listObjects<Reply>(session.accountId, "reply")) {
+      if (value.source_message_id && ids.has(value.source_message_id)) {
+        this.gateway.store.deleteObject(session.accountId, "reply", objectId);
+        this.requests.delete(JSON.stringify([session.accountId, objectId]));
+      }
+    }
     for (let i = 0; i <= targetIdx; i++) {
       this.gateway.store.deleteObject(session.accountId, "message", msgs[i]!.objectId);
     }
