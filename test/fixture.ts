@@ -3,13 +3,13 @@ import { ConversationBridge } from "../src/hmc1/conversation-bridge.js";
 import { AdapterStore } from "../src/store/sqlite-store.js";
 import { HyperbotClient } from "../src/hyperbot/client.js";
 
-export function fixture(file = ":memory:", upstream?: typeof fetch, teamBotIds?:string[]) {
+export function fixture(file = ":memory:", upstream?: typeof fetch) {
   const store = new AdapterStore(file);
   const gateway = new Hmc1Gateway({store});
   let serial = 0;
   const keys: string[] = [];
   const targets: string[] = [];
-  const client = new HyperbotClient({apiUrl: "http://local", teamBotIds, fetchImpl: upstream ?? (async (input, init) => {
+  const client = new HyperbotClient({apiUrl: "http://local", fetchImpl: upstream ?? (async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname === "/v1/bots") return Response.json([{id:"default",name:"Hyperbot"},{id:"worker",name:"Research"}]);
     if (url.pathname === "/v1/conversations") {

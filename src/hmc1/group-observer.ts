@@ -65,13 +65,19 @@ export class GroupObserver {
     if (this.closed) return true;
     const root = runs.find((r) => r.id === t.root && r.botId === t.home);
     if (!root) throw Error("Invalid initial speaker");
+    const members = runs.length > 1 ? await this.client.teamMembers(t.groupId, t.home) : new Set<string>();
     const others = runs.filter(
       (r) =>
         r.botId &&
-        t.team.includes(r.botId) &&
-        (!r.parentRunId || r.parentRunId === t.root),
+        members.has(r.botId) && r.parentRunId === t.root,
     );
+    if (this.closed) return true;
     const store = this.gateway.store;
+    if (others.some(r => !store.getObject(a, "task", "task-" + r.id))) {
+      const owned = await this.directory.refresh(a);
+      if (this.closed) return true;
+      if (others.some(r => !owned.some(b => b.bee_id === r.botId))) throw Error("Unknown teammate");
+    }
     if (root.childRunId && !others.some((r) => r.id === root.childRunId))
       return false;
     if (

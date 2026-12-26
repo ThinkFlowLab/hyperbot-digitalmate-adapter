@@ -40,7 +40,7 @@ test("[UT] HyperbotClient auto-provisions a default Hyperbot bot on fresh sandbo
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
   try {
-    const client = new HyperbotClient({ apiUrl: `http://127.0.0.1:${port}`, defaultBotId: "default" });
+    const client = new HyperbotClient({ apiUrl: `http://127.0.0.1:${port}` });
     const conv = await client.createConversation();
     assert.equal(conv.id, "conv-1");
     assert.equal(createdConvBotId, "bot-home-1");
@@ -140,7 +140,7 @@ test("provision Hyperbot once without changing existing Bee or owner tool grants
   assert.deepEqual(writes,["http://local/v1/bots"]);
   bots.pop();
   await assert.rejects(new HyperbotClient(options).resolveBotId(),/unavailable/);
-  await assert.rejects(new HyperbotClient({...options,defaultBotId:"foreign"}).resolveBotId(),/unavailable/);
+  await assert.rejects(new HyperbotClient({...options,homeBinding:{...options.homeBinding,homeBot:()=>"foreign"}}).resolveBotId(),/unavailable/);
 });
 
 test("upgrade untouched factory profile once and preserve edited profiles", async () => {
@@ -148,7 +148,7 @@ test("upgrade untouched factory profile once and preserve edited profiles", asyn
     const bot = {id:"old",name:"Beebou",profileVersion:version,
       instructions:"You are Beebou, the user's helpful personal assistant."};
     let writes = 0;
-    const client = () => new HyperbotClient({apiUrl:"http://local", defaultBotId:"old", fetchImpl:async (url,init) => {
+    const client = () => new HyperbotClient({apiUrl:"http://local", homeBinding:{homeBot:()=>"old",bindHomeBot:()=>{}}, fetchImpl:async (url,init) => {
       if (init?.method === "GET") return Response.json([bot]);
       assert.equal(String(url),"http://local/v1/bots/old");
       assert.equal(init?.method,"PATCH");

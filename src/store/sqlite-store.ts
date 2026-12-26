@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Change, ProjectionKind, Receipt } from "../hmc1/types.js";
 import { hashPayload, Hmc1ProtocolError } from "../hmc1/validation.js";
 
-export type GroupTurn = {account:string; op:string; groupId:string; source:string; root:string; home:string; team:readonly string[]};
+export type GroupTurn = {account:string; op:string; groupId:string; source:string; root:string; home:string;};
 
 export type BeginOperationResult =
   | { kind: "new"; receipt: Receipt }

@@ -137,8 +137,6 @@ export function createAdapterServer(options: AdapterServerOptions): {
     new HyperbotClient({
       apiUrl: config.hyperbot.apiUrl,
       apiToken: config.hyperbot.apiToken,
-      defaultBotId: config.hyperbot.defaultBotId,
-      teamBotIds: config.hyperbot.teamBotIds,
       initialTools: config.hyperbot.initialTools,
       homeBinding: store,
     });

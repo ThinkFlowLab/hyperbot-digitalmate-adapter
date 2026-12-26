@@ -98,6 +98,7 @@ export class HyperbotUpstream {
         stdio: "inherit",
         env: {
           ...process.env,
+          HYPERBOT_PROFILE: process.env.HYPERBOT_PROFILE || "application",
           ...modelEnv,
         },
       });
