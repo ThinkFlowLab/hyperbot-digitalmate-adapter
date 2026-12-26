@@ -1,3 +1,4 @@
+import { mobileRpc } from "./mobile-rpc.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -71,22 +72,7 @@ test("HM-C1 to Hyperbot: automatic teammates survive reset and restart, private 
     await api.close();
     rmSync(dir, {recursive:true, force:true});
   });
-  function rpc(method, params = {}) {
-    const id = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error(method + " timed out")), 5000);
-      const onMessage = bytes => {
-        const frame = JSON.parse(bytes.toString());
-        if (frame.id !== id || frame.type !== "response") return;
-        clearTimeout(timer);
-        ws.off("message", onMessage);
-        if (frame.error) reject(Error(method + " " + JSON.stringify(frame.error)));
-        else resolve(frame.result);
-      };
-      ws.on("message", onMessage);
-      ws.send(JSON.stringify({type:"request", id, method, params}));
-    });
-  }
+  const rpc = (method, params) => mobileRpc(ws, method, params);
   async function start() {
     app = await createAdapterServer({config}).start();
     ws = new WebSocket("ws://127.0.0.1:" + app.port + "/digitalmate/ws");
