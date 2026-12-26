@@ -13,6 +13,7 @@ import {
   IllegalFrameError,
   makeFault,
   parseJsonNoDuplicateKeys,
+  isLowercaseUuidV4,
   validateOperationGetParams,
   validateRequestFrame,
   validateSessionOpenParams,
@@ -84,7 +85,32 @@ export class Hmc1Gateway {
   }
 
   registerMethod(method: string, handler: MethodHandler): void {
-    this.methods.set(method, handler);
+    this.methods.set(method, async (params, session) => {
+      try {
+        return await handler(params, session);
+      } catch (error) {
+        // An authoritative rejection must not leave the operation pending.
+        const id = params.operation_id;
+        if (error instanceof Hmc1ProtocolError && isLowercaseUuidV4(id) &&
+            error.fault.code !== "UNAVAILABLE" && error.fault.code !== "CONFLICT" &&
+            (this.store.getOperation(session.accountId, id)?.status === "pending" ||
+              method === "history.clear" || method === "context.reset")) {
+          const op = this.store.beginOperation(session.accountId, id, method, params);
+          if (op.kind !== "conflict" && op.receipt.status === "pending") {
+            this.store.saveOperationReceipt(session.accountId, {
+              operation_id:id, method, status:"rejected", error:error.fault,
+            });
+          }
+        }
+        throw error;
+      }
+    });
+  }
+
+  async dispatch(method: string, params: Record<string,unknown>, session: Hmc1Session): Promise<unknown> {
+    const handler = this.methods.get(method);
+    if (!handler) throw new Hmc1ProtocolError("UNSUPPORTED", "Unsupported method");
+    return handler(params,session);
   }
 
   attachSocket(ws: WebSocket, accountId: string): Hmc1Session {

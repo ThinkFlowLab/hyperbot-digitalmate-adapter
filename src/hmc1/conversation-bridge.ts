@@ -195,6 +195,21 @@ export class ConversationBridge {
       return begin.receipt;
     }
 
+    const store = this.gateway.store;
+    if (!beeId && store.pendingStops(session.accountId, opId).length) {
+      const messageId = crypto.randomUUID();
+      const receipt: Receipt = {operation_id:opId,method:"message.send",status:"accepted",
+        effect:{kind:"message",message_id:messageId}};
+      store.transaction(() => {
+        store.upsertObject(session.accountId,"message",messageId,{message_id:messageId,author:"user",
+          text:text ?? "", files:fileRefs, created_at:new Date().toISOString(),operation_id:opId});
+        store.upsertObject(session.accountId,"reply",opId,{send_operation_id:opId,source_message_id:messageId,status:"stopped"});
+        store.saveOperationReceipt(session.accountId,receipt);
+        store.finishStops(session.accountId,opId,true);
+      });
+      this.gateway.emitStateChanged(session.accountId);
+      return receipt;
+    }
     const target = this.targetKey(session.accountId, beeId);
     this.dispatching.set(target, (this.dispatching.get(target) ?? 0) + 1);
     try {
@@ -231,66 +246,73 @@ export class ConversationBridge {
       const taskId = `task-${run.id}`;
       const nowIso = new Date().toISOString();
 
-      const userMsg: Message = {
-        ...(beeId ? { bee_id: beeId } : {}),
-        message_id: userMessageId,
-        author: "user",
-        text: text ?? "",
-        files: fileRefs,
-        created_at: dispatched.message?.createdAt ?? nowIso,
-        ...(replyTo ? { reply_to: replyTo } : {}),
-        operation_id: opId,
-      };
-      this.gateway.store.upsertObject(session.accountId, "message", userMessageId, userMsg);
+      const {reqRecord,receipt} = store.transaction(() => {
+        const userMsg: Message = {
+          ...(beeId ? { bee_id: beeId } : {}),
+          message_id: userMessageId,
+          author: "user",
+          text: text ?? "",
+          files: fileRefs,
+          created_at: dispatched.message?.createdAt ?? nowIso,
+          ...(replyTo ? { reply_to: replyTo } : {}),
+          operation_id: opId,
+        };
+        this.gateway.store.upsertObject(session.accountId, "message", userMessageId, userMsg);
 
-      const initialReply: Reply = {
-        send_operation_id: opId,
-        source_message_id: userMessageId,
-        message_id: replyMessageId,
-        status: "waiting",
-      };
-      this.gateway.store.upsertObject(session.accountId, "reply", opId, initialReply);
+        const initialReply: Reply = {
+          send_operation_id: opId,
+          source_message_id: userMessageId,
+          message_id: replyMessageId,
+          status: "waiting",
+        };
+        this.gateway.store.upsertObject(session.accountId, "reply", opId, initialReply);
 
-      const taskObj: Task = {
-        task_id: taskId,
-        bee_id: beeId ?? this.hyperbot.defaultBotId,
-        title: (text ?? "").slice(0, 80) || "Task",
-        run_id: run.id,
-        source_message_id: userMessageId,
-        status: run.state === "queued" ? "queued" : "running",
-        available_actions: ["steer", "stop"],
-        files: fileRefs,
-      };
-      this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
+        const taskObj: Task = {
+          task_id: taskId,
+          bee_id: beeId ?? this.hyperbot.defaultBotId,
+          title: (text ?? "").slice(0, 80) || "Task",
+          run_id: run.id,
+          source_message_id: userMessageId,
+          status: run.state === "queued" ? "queued" : "running",
+          available_actions: ["steer", "stop"],
+          files: fileRefs,
+        };
+        this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
 
-      const ctx = this.ensureContext(session.accountId, beeId);
-      this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
-        ...ctx,
-        phase: "busy",
+        const ctx = this.ensureContext(session.accountId, beeId);
+        this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
+          ...ctx,
+          phase: "busy",
+        });
+
+        const reqRecord: RequestRecord = {
+          send_operation_id: opId,
+          account_id: session.accountId,
+          bee_id: beeId,
+          source_message_id: userMessageId,
+          reply_message_id: replyMessageId,
+          task_id: taskId,
+          run_id: run.id,
+          attempt: run.attempt ?? 1,
+          status: "pending",
+        };
+        this.requests.set(JSON.stringify([session.accountId, opId]), reqRecord);
+
+        const receipt: Receipt = {
+          operation_id: opId,
+          method: "message.send",
+          status: "accepted",
+          effect: { kind: "message", message_id: userMessageId },
+        };
+        this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+        return {reqRecord,receipt};
       });
-
-      const reqRecord: RequestRecord = {
-        send_operation_id: opId,
-        account_id: session.accountId,
-        bee_id: beeId,
-        source_message_id: userMessageId,
-        reply_message_id: replyMessageId,
-        task_id: taskId,
-        run_id: run.id,
-        attempt: run.attempt ?? 1,
-        status: "pending",
-      };
-      this.requests.set(JSON.stringify([session.accountId, opId]), reqRecord);
-
-      const receipt: Receipt = {
-        operation_id: opId,
-        method: "message.send",
-        status: "accepted",
-        effect: { kind: "message", message_id: userMessageId },
-      };
-      this.gateway.store.saveOperationReceipt(session.accountId, receipt);
       this.gateway.emitStateChanged(session.accountId);
 
+      if (beeId) store.finishStops(session.accountId, opId, false);
+      if (store.pendingStops(session.accountId, opId).length) {
+        await this.applyStops(reqRecord);
+      }
       this.startRunStream(reqRecord);
       return receipt;
     } catch (err) {
@@ -309,6 +331,7 @@ export class ConversationBridge {
         error: fault,
       };
       this.gateway.store.saveOperationReceipt(session.accountId, rejected);
+      store.finishStops(session.accountId, opId, false);
       return rejected;
     } finally {
       const remaining = this.dispatching.get(target)! - 1;
@@ -323,211 +346,15 @@ export class ConversationBridge {
     errorMsg?: string,
     finalOutput?: string,
   ): void {
-    const resolvedText = finalOutput ?? "";
-    const nowIso = new Date().toISOString();
-
-    // HM-C1 contract (#29): only COMPLETED projects an assistant message row
-    // and attaches message_id to the terminal reply / reply.terminal.
-    if (outcome === "completed") {
-      const assistantMsg: Message = {
-        ...(record.bee_id ? { bee_id: record.bee_id } : {}),
-        message_id: record.reply_message_id,
-        author: record.bee_id ? "bee" : "beebou",
-        ...(record.bee_id ? { author_bee_id: record.bee_id } : {}),
-        text: resolvedText,
-        files: [],
-        created_at: nowIso,
-        reply_to: record.source_message_id,
-        task_id: record.task_id,
-      };
-      this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
-    }
-
-    if (outcome === "failed") {
-      const failure: Failure = {
-        category: "service",
-        message: errorMsg ?? "Run failed",
-        trace_id: crypto.randomUUID(),
-        retryable: true,
-      };
-      const failedReply: Reply = {
-        send_operation_id: record.send_operation_id,
-        source_message_id: record.source_message_id,
-        status: "failed",
-        failure,
-      };
-      this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, failedReply);
-      record.status = "failed";
-      record.error_code = "UNAVAILABLE";
-    } else {
-      const doneReply: Reply = {
-        send_operation_id: record.send_operation_id,
-        source_message_id: record.source_message_id,
-        ...(outcome === "completed" ? { message_id: record.reply_message_id } : {}),
-        status: outcome === "completed" ? "completed" : "stopped",
-      };
-      this.gateway.store.upsertObject(record.account_id, "reply", record.send_operation_id, doneReply);
-      record.status = outcome === "completed" ? "completed" : "failed";
-    }
-
-    const existingTask = this.gateway.store.getObject<Task>(record.account_id, "task", record.task_id);
-    if (existingTask && !existingTask.deleted) {
-      const updatedTask: Task = {
-        ...existingTask.value,
-        status: outcome === "completed" ? "succeeded" : outcome === "cancelled" ? "stopped" : "failed",
-        available_actions: [],
-        ...(outcome === "failed" ? { failure: errorMsg ?? "Run failed" } : {}),
-      };
-      this.gateway.store.upsertObject(record.account_id, "task", record.task_id, updatedTask);
-    }
-
-    const ctx = this.ensureContext(record.account_id, record.bee_id);
-    this.gateway.store.upsertObject(record.account_id, "context", ctx.context_id, {
-      ...ctx,
-      phase: "ready",
-    });
-
-    this.gateway.emitStateChanged(record.account_id);
-
-    this.onRunCompleted?.(record.account_id, {
-      runId: record.run_id,
-      taskId: record.task_id,
-      messageId: record.reply_message_id,
-      outcome,
-    });
-
-    this.gateway.emitEvent(
-      record.account_id,
-      "reply.terminal",
-      {
-        send_operation_id: record.send_operation_id,
-        outcome_kind: outcome,
-        ...(outcome === "completed" ? { message_id: record.reply_message_id } : {}),
-      },
-      (s) => s.negotiatedFeatures.has("reply_terminal"),
-    );
-  }
-
-  async reconcileReply(accountId: string, sendOpId: string): Promise<void> {
-    const replyObj = this.gateway.store.getObject<Reply>(accountId, "reply", sendOpId);
-    if (!replyObj || replyObj.deleted) return;
-    const reply = replyObj.value;
-    if (reply.status !== "waiting" && reply.status !== "streaming") return;
-
-    const key = JSON.stringify([accountId, sendOpId]);
-    const inFlight = this.reconciling.get(key);
-    if (inFlight) {
-      await inFlight;
-      return;
-    }
-
-    const work = (async () => {
-      const tasks = this.gateway.store.listObjects<Task>(accountId, "task").map((r) => r.value);
-      const matchedTask = reply.source_message_id
-        ? tasks.find((t) => t.source_message_id === reply.source_message_id)
-        : undefined;
-      const runId =
-        matchedTask?.run_id ??
-        (reply.message_id?.startsWith("msg-a-") ? reply.message_id.slice("msg-a-".length) : undefined);
-
-      if (runId && this.activeStreams.has(runId)) {
-        return;
-      }
-
-      const taskId = matchedTask?.task_id ?? (runId ? `task-${runId}` : `task-${sendOpId}`);
-      const replyMessageId = reply.message_id ?? (runId ? `msg-a-${runId}` : `msg-a-${sendOpId}`);
-      const beeId =
-        matchedTask?.bee_id && matchedTask.bee_id !== this.hyperbot.defaultBotId ? matchedTask.bee_id : undefined;
-
-      const record: RequestRecord = this.requests.get(key) ?? {
-        send_operation_id: sendOpId,
-        account_id: accountId,
-        bee_id: beeId,
-        source_message_id: reply.source_message_id ?? "",
-        reply_message_id: replyMessageId,
-        task_id: taskId,
-        run_id: runId ?? "",
-        attempt: 1,
-        status: "pending",
-      };
-
-      if (!runId) {
-        this.finalizeProjection(record, "failed", "Unable to resolve upstream run");
-        return;
-      }
-
-      try {
-        const run = await this.hyperbot.getRun(runId);
-        if (run.attempt !== undefined) record.attempt = run.attempt;
-        if (run.state === "succeeded" || run.state === "completed") {
-          this.finalizeProjection(record, "completed", undefined, run.output ?? "");
-        } else if (run.state === "failed") {
-          this.finalizeProjection(record, "failed", run.error);
-        } else if (run.state === "cancelled" || run.state === "interrupted") {
-          this.finalizeProjection(record, "cancelled");
-        } else {
-          // Run is still active upstream: re-attach live SSE stream after restart
-          this.requests.set(key, record);
-          if (!this.activeStreams.has(runId)) {
-            this.startRunStream(record);
-          }
-        }
-      } catch (err) {
-        if (err instanceof Error && /(404)/.test(err.message)) {
-          this.finalizeProjection(record, "failed", "Upstream run no longer exists");
-        }
-        // Transient upstream errors leave the projection intact for retry on next poll.
-      }
-    })();
-
-    this.reconciling.set(key, work);
-    try {
-      await work;
-    } finally {
-      this.reconciling.delete(key);
-    }
-  }
-
-  async reconcilePendingReplies(accountId?: string): Promise<void> {
-    const accounts = accountId ? [accountId] : this.gateway.store.listAccountIds();
-    const pending: Array<Promise<void>> = [];
-    for (const acc of accounts) {
-      const replies = this.gateway.store.listObjects<Reply>(acc, "reply");
-      for (const row of replies) {
-        const r = row.value;
-        if (r.status === "waiting" || r.status === "streaming") {
-          pending.push(this.reconcileReply(acc, r.send_operation_id));
-        }
-      }
-    }
-    if (pending.length > 0) {
-      await Promise.allSettled(pending);
-    }
-  }
-
-  private startRunStream(record: RequestRecord): void {
-    const controller = new AbortController();
-    this.activeStreams.set(record.run_id, controller);
-
-    let draftText = "";
-    let lastNonEmptyDraftText = "";
-    let previewCleared = false;
-    let seq = 0;
-    let finalized = false;
-
-    const finalize = (outcome: "completed" | "failed" | "cancelled", errorMsg?: string, finalOutput?: string): void => {
-      if (finalized) return;
-      finalized = true;
-      this.activeStreams.delete(record.run_id);
-
-      const resolvedText = finalOutput !== undefined ? finalOutput : (draftText || lastNonEmptyDraftText);
+    const store = this.gateway.store;
+    const current = store.getObject<Reply>(record.account_id, "reply", record.send_operation_id);
+    if (!current || current.deleted || !["waiting", "streaming"].includes(current.value.status)) return;
+    store.transaction(() => {
+      const resolvedText = finalOutput ?? "";
       const nowIso = new Date().toISOString();
 
-      // HM-C1 contract (bringup_projection.py): only COMPLETED projects an assistant
-      // message row and attaches message_id to the terminal reply / reply.terminal.
-      // CANCELLED ("stopped") and FAILED must NOT project a message row — the client
-      // retains the streamed partial draft in the outgoing row alongside "已停止生成" /
-      // partial-stream notes, and a persisted message row causes duplicate cards.
+      // HM-C1 contract (#29): only COMPLETED projects an assistant message row
+      // and attaches message_id to the terminal reply / reply.terminal.
       if (outcome === "completed") {
         const assistantMsg: Message = {
           ...(record.bee_id ? { bee_id: record.bee_id } : {}),
@@ -584,29 +411,149 @@ export class ConversationBridge {
       const ctx = this.ensureContext(record.account_id, record.bee_id);
       this.gateway.store.upsertObject(record.account_id, "context", ctx.context_id, {
         ...ctx,
-        phase: "ready",
+        phase: this.busy(record.account_id, record.bee_id) ? "busy" : "ready",
       });
 
-      this.gateway.emitStateChanged(record.account_id);
+      store.finishStops(record.account_id, record.send_operation_id, true);
+    });
+    this.requests.delete(JSON.stringify([record.account_id, record.send_operation_id]));
+    this.gateway.emitStateChanged(record.account_id);
 
-      this.onRunCompleted?.(record.account_id, {
-        runId: record.run_id,
-        taskId: record.task_id,
-        messageId: record.reply_message_id,
-        outcome,
-      });
+    this.onRunCompleted?.(record.account_id, {
+      runId: record.run_id,
+      taskId: record.task_id,
+      messageId: record.reply_message_id,
+      outcome,
+    });
 
-      // Emit reply.terminal ONLY after terminal state is persisted, and ONLY to sessions with reply_terminal feature
-      this.gateway.emitEvent(
-        record.account_id,
-        "reply.terminal",
-        {
-          send_operation_id: record.send_operation_id,
-          outcome_kind: outcome,
-          ...(outcome === "completed" ? { message_id: record.reply_message_id } : {}),
-        },
-        (s) => s.negotiatedFeatures.has("reply_terminal"),
-      );
+    if (!record.bee_id) this.gateway.emitEvent(
+      record.account_id,
+      "reply.terminal",
+      {
+        send_operation_id: record.send_operation_id,
+        outcome_kind: outcome,
+        ...(outcome === "completed" ? { message_id: record.reply_message_id } : {}),
+      },
+      (s) => s.negotiatedFeatures.has("reply_terminal"),
+    );
+  }
+
+  async reconcileReply(accountId: string, sendOpId: string): Promise<void> {
+    const replyObj = this.gateway.store.getObject<Reply>(accountId, "reply", sendOpId);
+    if (!replyObj || replyObj.deleted) return;
+    const reply = replyObj.value;
+    if (reply.status !== "waiting" && reply.status !== "streaming") return;
+
+    const key = JSON.stringify([accountId, sendOpId]);
+    const inFlight = this.reconciling.get(key);
+    if (inFlight) {
+      await inFlight;
+      return;
+    }
+
+    const work = (async () => {
+      const tasks = this.gateway.store.listObjects<Task>(accountId, "task").map((r) => r.value);
+      const matchedTask = reply.source_message_id
+        ? tasks.find((t) => t.source_message_id === reply.source_message_id)
+        : undefined;
+      const runId =
+        matchedTask?.run_id ??
+        (reply.message_id?.startsWith("msg-a-") ? reply.message_id.slice("msg-a-".length) : undefined);
+
+      if (runId && this.activeStreams.has(runId)) {
+        const active = this.requests.get(key);
+        if (active) await this.applyStops(active);
+        return;
+      }
+
+      const taskId = matchedTask?.task_id ?? (runId ? `task-${runId}` : `task-${sendOpId}`);
+      const replyMessageId = reply.message_id ?? (runId ? `msg-a-${runId}` : `msg-a-${sendOpId}`);
+      const beeId =
+        matchedTask?.bee_id && matchedTask.bee_id !== this.hyperbot.defaultBotId ? matchedTask.bee_id : undefined;
+
+      const record: RequestRecord = this.requests.get(key) ?? {
+        send_operation_id: sendOpId,
+        account_id: accountId,
+        bee_id: beeId,
+        source_message_id: reply.source_message_id ?? "",
+        reply_message_id: replyMessageId,
+        task_id: taskId,
+        run_id: runId ?? "",
+        attempt: 1,
+        status: "pending",
+      };
+
+      if (!runId) {
+        this.finalizeProjection(record, "failed", "Unable to resolve upstream run");
+        return;
+      }
+
+      try {
+        const run = await this.hyperbot.getRun(runId);
+        if (run.attempt !== undefined) record.attempt = run.attempt;
+        if (run.state === "succeeded" || run.state === "completed") {
+          this.finalizeProjection(record, "completed", undefined, run.output ?? "");
+        } else if (run.state === "failed") {
+          this.finalizeProjection(record, "failed", run.error);
+        } else if (run.state === "cancelled" || run.state === "interrupted") {
+          this.finalizeProjection(record, "cancelled");
+        } else {
+          // Run is still active upstream: re-attach live SSE stream after restart
+          this.requests.set(key, record);
+          await this.applyStops(record);
+          if (!this.activeStreams.has(runId)) {
+            this.startRunStream(record);
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && /(404)/.test(err.message)) {
+          this.finalizeProjection(record, "failed", "Upstream run no longer exists");
+        }
+        // Transient upstream errors leave the projection intact for retry on next poll.
+      }
+    })();
+
+    this.reconciling.set(key, work);
+    try {
+      await work;
+    } finally {
+      this.reconciling.delete(key);
+    }
+  }
+
+  async reconcilePendingReplies(accountId?: string): Promise<void> {
+    const accounts = accountId ? [accountId] : this.gateway.store.listAccountIds();
+    const pending: Array<Promise<void>> = [];
+    for (const acc of accounts) {
+      const replies = this.gateway.store.listObjects<Reply>(acc, "reply");
+      for (const row of replies) {
+        const r = row.value;
+        if (r.status === "waiting" || r.status === "streaming") {
+          pending.push(this.reconcileReply(acc, r.send_operation_id));
+        }
+      }
+    }
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
+    }
+  }
+
+  private startRunStream(record: RequestRecord): void {
+    const controller = new AbortController();
+    this.activeStreams.set(record.run_id, controller);
+
+    let draftText = "";
+    let lastNonEmptyDraftText = "";
+    let previewCleared = false;
+    let seq = 0;
+    let finalized = false;
+
+    const finalize = (outcome: "completed" | "failed" | "cancelled", errorMsg?: string, finalOutput?: string): void => {
+      if (finalized) return;
+      finalized = true;
+      this.activeStreams.delete(record.run_id);
+
+      this.finalizeProjection(record, outcome, errorMsg, finalOutput ?? (draftText || lastNonEmptyDraftText));
     };
 
     const handleEvent = (ev: HyperbotRunEvent): void => {
@@ -794,7 +741,7 @@ export class ConversationBridge {
       send_operation_id: sendOpId,
       status,
       reply_ids: replyIds,
-      ...(rec?.error_code ? { error_code: rec.error_code } : {}),
+      ...(replyVal?.status === "stopped" ? {error_code:"CANCELLED"} : status === "failed" ? {error_code:"UNAVAILABLE"} : {}),
     };
   }
 
@@ -822,27 +769,43 @@ export class ConversationBridge {
     const opId = params.operation_id;
     const sendOpId = params.send_operation_id;
 
-    const begin = this.gateway.store.beginOperation(session.accountId, opId, "reply.stop", params);
+    if (opId === sendOpId) throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Stop needs a distinct operation ID");
+    const store = this.gateway.store;
+    const begin = store.beginOperation(session.accountId, opId, "reply.stop", params);
     if (begin.kind === "conflict") {
       throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
     }
     if (begin.kind === "replay") return begin.receipt;
 
-    const rec = this.requests.get(JSON.stringify([session.accountId, sendOpId]));
-    if (!rec) {
-      throw new Hmc1ProtocolError("NOT_FOUND", `Active reply for ${sendOpId} not found`);
+    const account = session.accountId;
+    store.rememberStop(account, sendOpId, opId);
+    const original = store.getOperation(account, sendOpId);
+    const row = store.getObject<Reply>(account, "reply", sendOpId);
+    const source = row?.value.source_message_id;
+    const msg = source && store.getObject<Message>(account,"message",source);
+    if (original && (original.method !== "message.send" || original.status === "rejected" ||
+        row?.deleted || (msg && msg.value.bee_id))) {
+      store.finishStops(account, sendOpId, false);
+    } else if (row && ["stopped","completed","failed"].includes(row.value.status)) {
+      store.finishStops(account, sendOpId, true);
+    } else if (row) {
+      const rec = this.requests.get(JSON.stringify([account, sendOpId]));
+      if (rec) await this.applyStops(rec);
+      else await this.reconcileReply(account, sendOpId);
     }
+    return store.getOperation(account, opId)!;
+  }
 
-    await this.hyperbot.cancelRun(rec.run_id, rec.attempt);
-
-    const receipt: Receipt = {
-      operation_id: opId,
-      method: "reply.stop",
-      status: "accepted",
-      effect: { kind: "reply", send_operation_id: sendOpId },
-    };
-    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
-    return receipt;
+  private async applyStops(rec: RequestRecord): Promise<void> {
+    const store = this.gateway.store;
+    if (!store.pendingStops(rec.account_id, rec.send_operation_id).length) return;
+    if (rec.bee_id) return store.finishStops(rec.account_id, rec.send_operation_id, false);
+    try {
+      await this.hyperbot.cancelRun(rec.run_id, rec.attempt);
+      store.finishStops(rec.account_id, rec.send_operation_id, true);
+    } catch {
+      // Retain the intent until a later reconciliation observes the authoritative result.
+    }
   }
 
   private async handleTaskControl(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
@@ -896,6 +859,7 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "run_id is required for stop/steer");
     }
     const runId = params.run_id;
+    if (runId !== taskRow.value.run_id) throw new Hmc1ProtocolError("STALE_TARGET", "Run does not belong to task");
 
     if (action === "stop") {
       await this.hyperbot.cancelRun(runId);
