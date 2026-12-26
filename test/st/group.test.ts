@@ -8,7 +8,7 @@ import { fixture } from "../fixture.js";
 function team() {
   let seq = 0,
     groups = 0,
-    extra = false;
+    extra = false, removed = false;
   let stage = "succeeded";
   const submissions: string[] = [];
   const fetchImpl: typeof fetch = async (url, init) => {
@@ -28,7 +28,7 @@ function team() {
       return response([
         { kind: "user", id: "a" },
         { kind: "bot", id: "default" },
-        ...(seq && stage !== "succeeded" ? [{ kind: "bot", id: "reviewer" }] : []),
+        ...(seq && !removed && stage !== "succeeded" ? [{ kind: "bot", id: "reviewer" }] : []),
         ...(extra ? [{ kind: "user", id: "other" }] : []),
       ]);
     const groupId = path.split("/")[3]!;
@@ -97,6 +97,7 @@ function team() {
     finish() {
       stage = "completed";
     },
+    remove() { removed = true; stage = "completed"; },
     extra() {
       extra = true;
     },
@@ -203,4 +204,27 @@ test("Home never submits to a group containing an unknown or shared specialist",
       await assert.rejects(a.client.sendTeamMessage("g",{text:"private",idempotencyKey:"k"}), /Invalid team member/);
     } finally { a.close(); }
   }
+});
+
+test("a removed teammate cannot publish a late answer or leave a pending turn after restart", async t => {
+  const mock = team();
+  mock.delegate();
+  const file = join(mkdtempSync(join(tmpdir(), "removed-")), "state.db");
+  const a = fixture(file, mock.fetchImpl);
+  const op = crypto.randomUUID();
+  await a.send({operation_id:op});
+  await a.rpc("reply.get", {send_operation_id:op});
+  assert.equal(a.store.getObject("a","task","task-child")?.value.status,"running");
+  a.close();
+  mock.remove();
+  const b = fixture(file, mock.fetchImpl);
+  t.after(() => b.close());
+  await b.bridge.reconcilePendingReplies("a");
+  for (let i=0; i<10 && b.store.pendingTurns("a").length; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(b.store.pendingTurns("a").length, 0);
+  const task = b.store.getObject("a","task","task-child")?.value;
+  assert.equal(task?.status,"stopped");
+  assert.deepEqual(task?.available_actions, []);
+  assert.equal(b.store.listObjects("a","message").length, 1);
+  assert.equal(b.store.listObjects("a","activity").length, 1);
 });

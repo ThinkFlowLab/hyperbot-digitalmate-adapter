@@ -78,8 +78,14 @@ export class GroupObserver {
       if (this.closed) return true;
       if (others.some(r => !owned.some(b => b.bee_id === r.botId))) throw Error("Unknown teammate");
     }
-    if (root.childRunId && !others.some((r) => r.id === root.childRunId))
-      return false;
+    // Revocation terminates the upstream pair and removes the child from the
+    // roster. Settle only a previously projected task. Never import new
+    // messages, files or activity from a removed member.
+    const missing = root.childRunId && !others.some(r => r.id === root.childRunId);
+    const removed = missing && runs.find(r => r.id === root.childRunId &&
+      r.parentRunId === root.id && r.botId && r.botId !== t.home && !members.has(r.botId));
+    if (missing && (!removed || !TERMINAL_RUN_STATES.has(root.state) ||
+        !TERMINAL_RUN_STATES.has(removed.state))) return false;
     if (
       !others.length &&
       store.pendingStops(a, op).length &&
@@ -119,6 +125,16 @@ export class GroupObserver {
           : "cancelled";
     const finish = pending && (terminal || others.length > 0);
     store.transaction(() => {
+      if (removed) {
+        const id = "task-" + removed.id;
+        const task = store.getObject<Task>(a, "task", id);
+        if (task && !task.deleted && task.value.bee_id === removed.botId &&
+            task.value.source_message_id === source && !["succeeded", "failed", "stopped"].includes(task.value.status)) {
+          store.upsertObject(a, "task", id, {
+            ...task.value, status: removed.state === "failed" ? "failed" : "stopped", available_actions: [],
+          });
+        }
+      }
       for (const run of others) {
         const id = "task-" + run.id;
         const prev = store.getObject<Task>(a, "task", id);
