@@ -1,3 +1,4 @@
+import { Bees, dispatchId } from "./bees.js";
 import crypto from "node:crypto";
 import type { HyperbotActionRequest, HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
@@ -56,6 +57,7 @@ export interface MessageFileResolver {
 }
 
 export class ConversationBridge {
+  readonly bees: Bees;
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
   private interactionBridge?: InteractionBridge;
@@ -83,6 +85,7 @@ export class ConversationBridge {
 
   constructor(gateway: Hmc1Gateway, hyperbot: HyperbotClient) {
     this.gateway = gateway;
+    this.bees = new Bees(gateway.store, hyperbot);
     this.hyperbot = hyperbot;
 
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
@@ -94,7 +97,9 @@ export class ConversationBridge {
     gateway.registerMethod("task.control", (p, s) => this.handleTaskControl(p, s));
     gateway.registerMethod("context.reset", (p, s) => gateway.store.transaction(() => this.handleContextReset(p, s)));
     gateway.registerMethod("history.clear", (p, s) => gateway.store.transaction(() => this.handleHistoryClear(p, s)));
-    gateway.setBeforeStateSync((accountId) => this.reconcilePendingReplies(accountId));
+    gateway.setBeforeStateSync(async accountId => {
+      await Promise.all([this.reconcilePendingReplies(accountId), this.bees.refresh(accountId).catch(() => undefined)]);
+    });
     gateway.registerMethod("task.clear", (p, s) => this.handleTaskClear(p, s));
   }
 
@@ -146,7 +151,16 @@ export class ConversationBridge {
       value.source_message_id && store.getObject<Message>(account, "message", value.source_message_id)?.value.bee_id === bee);
   }
 
-  private async handleMessageSend(params: Record<string, unknown>, session: Hmc1Session): Promise<Receipt> {
+  async beeTool(account: string, input: {parent:string; bot:string; call:string; bee?:string; text?:string}) {
+    const source = await this.bees.authorizedParent(account, input.parent, input.bot);
+    if (!input.bee && !input.text) return this.bees.refresh(account);
+    if (!isValidId(input.call) || !isValidId(input.bee) || typeof input.text !== "string" ||
+        !input.text.trim() || input.text.length > 4000) throw new Error("Invalid delegation");
+    return this.handleMessageSend({operation_id:dispatchId(input.parent,input.call),bee_id:input.bee,text:input.text},
+      {accountId:account}, source);
+  }
+
+  private async handleMessageSend(params: Record<string, unknown>, session: Pick<Hmc1Session,"accountId">, parent?:string): Promise<Receipt> {
     assertNoUnknownKeys(params, MESSAGE_SEND_KEYS, "message.send");
     if (!isLowercaseUuidV4(params.operation_id)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "operation_id must be a lowercase UUID v4");
@@ -188,7 +202,12 @@ export class ConversationBridge {
     const opId = params.operation_id;
     const beeId = params.bee_id as string | undefined;
     const replyTo = params.reply_to as string | undefined;
-    const begin = this.gateway.store.beginOperation(session.accountId, opId, "message.send", params);
+    if (params.delivery === "queue" && !beeId) throw new Hmc1ProtocolError("INVALID_ARGUMENT","Queue requires a Bee");
+    if (replyTo && !this.gateway.store.getOperation(session.accountId, opId)) {
+      const row = this.gateway.store.getObject<Message>(session.accountId,"message",replyTo);
+      if (!row || row.deleted || row.value.bee_id !== beeId) throw new Hmc1ProtocolError("NOT_FOUND","Invalid quote target");
+    }
+    const begin = this.gateway.store.beginOperation(session.accountId, opId, "message.send", parent ? {...params,parent} : params);
     if (begin.kind === "conflict") {
       throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} already used with different method or content`);
     }
@@ -214,6 +233,7 @@ export class ConversationBridge {
     const target = this.targetKey(session.accountId, beeId);
     this.dispatching.set(target, (this.dispatching.get(target) ?? 0) + 1);
     try {
+      if (beeId) await this.bees.requireWrite(session.accountId,beeId);
       const artifactIds: string[] = [];
       if (fileRefs.length > 0 && this.fileResolver) {
         for (let i = 0; i < fileRefs.length; i++) {
@@ -251,13 +271,14 @@ export class ConversationBridge {
         const userMsg: Message = {
           ...(beeId ? { bee_id: beeId } : {}),
           message_id: userMessageId,
-          author: "user",
+          author: parent ? "beebou" : "user",
           text: text ?? "",
           files: fileRefs,
           created_at: dispatched.message?.createdAt ?? nowIso,
           ...(replyTo ? { reply_to: replyTo } : {}),
-          operation_id: opId,
+          ...(parent ? {task_id:taskId} : {operation_id: opId}),
         };
+        this.bees.add(session.accountId,userMsg,taskId,parent ? "dispatch" : "input");
         this.gateway.store.upsertObject(session.accountId, "message", userMessageId, userMsg);
 
         const initialReply: Reply = {
@@ -273,7 +294,7 @@ export class ConversationBridge {
           bee_id: beeId ?? this.hyperbot.defaultBotId,
           title: (text ?? "").slice(0, 80) || "Task",
           run_id: run.id,
-          source_message_id: userMessageId,
+          source_message_id: parent ?? userMessageId,
           status: run.state === "queued" ? "queued" : "running",
           available_actions: ["steer", "stop"],
           files: fileRefs,
@@ -407,6 +428,13 @@ export class ConversationBridge {
           task_id: record.task_id,
         };
         this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
+        this.bees.add(record.account_id,assistantMsg,record.task_id,"report");
+        const input = store.getObject<Message>(record.account_id,"message",record.source_message_id);
+        if (input?.value.author === "beebou" && record.bee_id) {
+          const {bee_id,reply_to,...report} = assistantMsg;
+          const id = "report-" + record.run_id;
+          store.upsertObject(record.account_id,"message",id,{...report,message_id:id});
+        }
       }
 
       if (outcome === "failed") {
@@ -507,8 +535,9 @@ export class ConversationBridge {
 
       const taskId = matchedTask?.task_id ?? (runId ? `task-${runId}` : `task-${sendOpId}`);
       const replyMessageId = reply.message_id ?? (runId ? `msg-a-${runId}` : `msg-a-${sendOpId}`);
-      const beeId =
-        matchedTask?.bee_id && matchedTask.bee_id !== this.hyperbot.defaultBotId ? matchedTask.bee_id : undefined;
+      const beeId = reply.source_message_id
+        ? this.gateway.store.getObject<Message>(accountId,"message",reply.source_message_id)?.value.bee_id
+        : undefined;
 
       const record: RequestRecord = this.requests.get(key) ?? {
         send_operation_id: sendOpId,
@@ -699,7 +728,7 @@ export class ConversationBridge {
 
   private handleActivityList(
     params: Record<string, unknown>,
-    _session: Hmc1Session,
+    session: Hmc1Session,
   ): { items: Array<Record<string, unknown>>; next_cursor: string | null } {
     assertNoUnknownKeys(params, ACTIVITY_LIST_KEYS, "activity.list");
     if (params.bee_id !== undefined && !isValidId(params.bee_id)) {
@@ -711,10 +740,10 @@ export class ConversationBridge {
     if (params.cursor !== undefined && !isValidId(params.cursor)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "cursor must be a valid ID");
     }
-    if (params.limit !== undefined && (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > 200)) {
-      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "limit must be an integer between 1 and 200");
+    if (params.limit !== undefined && (typeof params.limit !== "number" || !Number.isInteger(params.limit) || params.limit < 1 || params.limit > 100)) {
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "limit must be an integer between 1 and 100");
     }
-    return { items: [], next_cursor: null };
+    return this.bees.list(session.accountId,params);
   }
 
   private handleMessageList(params: Record<string, unknown>, session: Hmc1Session) {

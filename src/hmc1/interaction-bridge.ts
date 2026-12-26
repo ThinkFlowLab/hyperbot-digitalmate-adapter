@@ -67,6 +67,9 @@ export function mapActionToInteraction(
 
   if (action.kind === "approval") {
     const text =
+      (action.toolName === "dispatch_bee" && action.parameters
+        ? "Delegate to " + String(action.parameters.bee_id) + "?\n" + String(action.parameters.task)
+        : undefined) ??
       action.prompt ??
       action.question ??
       (action.toolName ? `Approve tool execution: ${action.toolName}` : "Approval requested");
