@@ -14,6 +14,7 @@
     "test:e2e": "node --test dist/test/e2e/*.test.js",
     "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js dist/test/ut/*.test.js dist/test/st/*.test.js dist/test/e2e/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:hyperbot": "tsc -p tsconfig.json && node --test --test-timeout=60000 scripts/verify-automatic-teams.mjs",
     "benchmark:cold-start": "node scripts/benchmark-cold-start.mjs"
   },
   "dependencies": {

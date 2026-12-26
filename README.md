@@ -65,3 +65,17 @@ The adapter observes the source message's public group Runs and published replie
 The server loads @hyperbot/sdk 0.0.3 or 0.0.4 from /opt/hyperbot/packages/sdk in the official runtime. For a built source tree set HYPERBOT_SDK_PATH to the absolute packages/sdk directory. This is a trusted executable dependency. An incompatible package fails startup. Standalone installations without the SDK use the v1 HTTP bridge for foreground requests.
 
 When the SDK is available the adapter follows the authorized Run and action feeds with separate SQLite checkpoints. The mobile cursor is independent. Scheduled, webhook and connector results are eligible only in the current bound private conversation for that account and Bot. Only published replies are rendered. A group handoff uses the group observer described above. Unrelated chat runs, private specialists and arbitrary groups are ignored. Pending approvals are reconciled for known mobile work. Mobile push delivery still depends on the configured gateway and registrations.
+
+### Cross-repository regression
+
+Build Hyperbot with automatic team support first. From this checkout run
+
+```sh
+HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:hyperbot
+```
+
+The test starts the Hyperbot HTTP API, SQLite store, SDK and the adapter on ephemeral local ports.
+It sends HM-C1 messages over WebSocket with scripted model decisions, without a model key.
+It checks a task-free direct reply, repeated statistics handoffs, a distinct writing specialist,
+adapter restart, Home generation reset, mobile activity attribution and isolation of private history.
+Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
