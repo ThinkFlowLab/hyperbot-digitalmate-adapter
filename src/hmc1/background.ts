@@ -179,7 +179,7 @@ export class BackgroundFeed {
         files,
       };
       if (existing?.value.status !== status)
-        store.upsertObject(a, "task", taskId, task);
+        this.directory.saveTask(a, task);
       if (
         published &&
         status === "succeeded" &&

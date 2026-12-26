@@ -115,6 +115,9 @@ export class AdapterStore {
       );
       INSERT OR IGNORE INTO sync_identity VALUES (1, lower(hex(randomblob(16))));
 
+      CREATE INDEX IF NOT EXISTS idx_active_tasks_by_bot
+        ON projections (account_id, json_extract(value_json, '$.bee_id'))
+        WHERE kind = 'task' AND deleted = 0;
       CREATE INDEX IF NOT EXISTS idx_projections_account_rev
         ON projections (account_id, revision);
     `);
@@ -349,6 +352,15 @@ export class AdapterStore {
       .prepare("SELECT DISTINCT account_id FROM projections ORDER BY account_id ASC")
       .all() as Array<{ account_id: string }>;
     return rows.map((r) => r.account_id);
+  }
+
+  // The projection is inserted at dispatch. ON CONFLICT updates preserve
+  // rowid, whereas revision and updated_at advance again on completion.
+  taskStates(account: string, bot: string): string[] {
+    return this.db.prepare(`SELECT json_extract(value_json, '$.status') AS status
+      FROM projections WHERE account_id = ? AND kind = 'task' AND deleted = 0
+      AND json_extract(value_json, '$.bee_id') = ? ORDER BY rowid DESC`)
+      .all(account, bot).map(row => String(row.status));
   }
 
   listObjects<T extends Record<string, unknown> = Record<string, unknown>>(

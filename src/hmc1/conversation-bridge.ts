@@ -112,7 +112,7 @@ export class ConversationBridge {
       syncing.set(accountId,work);
       await work;
     });
-    gateway.registerMethod("task.clear", (p, s) => this.handleTaskClear(p, s));
+    gateway.registerMethod("task.clear", (p, s) => gateway.store.transaction(() => this.handleTaskClear(p, s)));
   }
 
   private targetKey(accountId: string, beeId?: string): string {
@@ -311,7 +311,7 @@ export class ConversationBridge {
         };
         if (team) store.trackTurn({account:session.accountId,op:opId,groupId:conversationId,source:userMessageId,
           root:run.id,home:run.botId!});
-        else this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
+        else this.directory.saveTask(session.accountId, taskObj);
 
         const ctx = this.ensureContext(session.accountId, beeId);
         this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
@@ -479,7 +479,7 @@ export class ConversationBridge {
           available_actions: [],
           ...(outcome === "failed" ? { failure: errorMsg ?? "Run failed" } : {}),
         };
-        this.gateway.store.upsertObject(record.account_id, "task", record.task_id, updatedTask);
+        this.directory.saveTask(record.account_id, updatedTask);
       }
 
       const ctx = this.ensureContext(record.account_id, record.bee_id);
@@ -1104,6 +1104,7 @@ export class ConversationBridge {
         skippedIds.push(taskId);
       } else {
         this.gateway.store.deleteObject(session.accountId, "task", taskId);
+        this.directory.updateStatus(session.accountId, row.value.bee_id);
         clearedIds.push(taskId);
       }
     }
