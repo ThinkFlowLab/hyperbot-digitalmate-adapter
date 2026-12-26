@@ -1,3 +1,4 @@
+import { GroupObserver } from "./group-observer.js";
 import { BotDirectory } from "./bot-directory.js";
 import crypto from "node:crypto";
 import type { HyperbotActionRequest, HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
@@ -57,6 +58,7 @@ export interface MessageFileResolver {
 }
 
 export class ConversationBridge {
+  private readonly groups: GroupObserver;
   readonly directory: BotDirectory;
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
@@ -87,6 +89,10 @@ export class ConversationBridge {
     this.gateway = gateway;
     this.directory = new BotDirectory(gateway.store, hyperbot);
     this.hyperbot = hyperbot;
+    this.groups = new GroupObserver(gateway,hyperbot,this.directory,
+      (account,run)=>this.collectOutputs({account_id:account,run_id:run}),
+      (account,info)=>this.onRunCompleted?.(account,info),
+      account=>this.interactionBridge?.syncInbox(account));
 
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
     gateway.registerMethod("message.list", (p, s) => this.handleMessageList(p, s));
@@ -130,12 +136,14 @@ export class ConversationBridge {
   private async ensureConversation(accountId: string, beeId?: string): Promise<string> {
     const ctx = this.ensureContext(accountId, beeId);
     const botId = await this.hyperbot.resolveBotId(beeId);
-    const binding = this.gateway.store.conversationBinding(accountId, ctx.context_id, botId, ctx.generation);
+    const team = !beeId && this.hyperbot.teamBotIds.length > 0;
+    const target = team ? JSON.stringify(["group",this.hyperbot.teamBotIds]) : ctx.context_id;
+    const binding = this.gateway.store.conversationBinding(accountId, target, botId, ctx.generation);
     if (binding.conversation_id) return binding.conversation_id;
     const key = binding.creation_key;
     const pending = this.creating.get(key);
     if (pending) return pending;
-    const work = this.hyperbot.createConversation(botId, key).then((conversation) => {
+    const work = (team ? this.hyperbot.createTeam(botId,key) : this.hyperbot.createConversation(botId, key)).then((conversation) => {
       this.gateway.store.bindConversation(key, conversation.id);
       return conversation.id;
     }).finally(() => this.creating.delete(key));
@@ -241,7 +249,9 @@ export class ConversationBridge {
       }
 
       const conversationId = await this.ensureConversation(session.accountId, beeId);
-      const dispatched = await this.hyperbot.sendMessage(conversationId, {
+      const team = !beeId && this.hyperbot.teamBotIds.length > 0;
+      const send = team ? this.hyperbot.sendTeamMessage : this.hyperbot.sendMessage;
+      const dispatched = await send.call(this.hyperbot,conversationId, {
         text: text ?? "",
         replyToMessageId: replyTo,
         ...(artifactIds.length > 0 ? { artifactIds } : {}),
@@ -254,6 +264,8 @@ export class ConversationBridge {
         throw new Error("Hyperbot dispatch response did not include a run");
       }
 
+      if (team && (run.groupId !== conversationId || run.botId !== await this.hyperbot.resolveBotId() || !dispatched.message.id))
+        throw new Error("Unexpected group dispatch");
       const replyMessageId = `msg-a-${run.id}`;
       const taskId = `task-${run.id}`;
       const nowIso = new Date().toISOString();
@@ -269,7 +281,7 @@ export class ConversationBridge {
           ...(replyTo ? { reply_to: replyTo } : {}),
           operation_id: opId,
         };
-        this.directory.add(session.accountId,userMsg,taskId,"input");
+        if (!team) this.directory.add(session.accountId,userMsg,taskId,"input");
         this.gateway.store.upsertObject(session.accountId, "message", userMessageId, userMsg);
 
         const initialReply: Reply = {
@@ -290,7 +302,9 @@ export class ConversationBridge {
           available_actions: ["steer", "stop"],
           files: fileRefs,
         };
-        this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
+        if (team) store.trackTurn({account:session.accountId,op:opId,groupId:conversationId,source:userMessageId,
+          root:run.id,home:run.botId!,team:this.hyperbot.teamBotIds});
+        else this.gateway.store.upsertObject(session.accountId, "task", taskId, taskObj);
 
         const ctx = this.ensureContext(session.accountId, beeId);
         this.gateway.store.upsertObject(session.accountId, "context", ctx.context_id, {
@@ -309,7 +323,7 @@ export class ConversationBridge {
           attempt: run.attempt ?? 1,
           status: "pending",
         };
-        this.requests.set(JSON.stringify([session.accountId, opId]), reqRecord);
+        if (!team) this.requests.set(JSON.stringify([session.accountId, opId]), reqRecord);
 
         const receipt: Receipt = {
           operation_id: opId,
@@ -326,7 +340,8 @@ export class ConversationBridge {
       if (store.pendingStops(session.accountId, opId).length) {
         await this.applyStops(reqRecord);
       }
-      this.startRunStream(reqRecord);
+      if (team) this.groups.resume(session.accountId);
+      else this.startRunStream(reqRecord);
       return receipt;
     } catch (err) {
       const fault =
@@ -356,7 +371,7 @@ export class ConversationBridge {
   private readonly closing = new AbortController();
   private readonly publishing = new Map<string, Promise<void>>();
 
-  private async collectOutputs(record: RequestRecord): Promise<FileRef[]> {
+  private async collectOutputs(record: Pick<RequestRecord,"account_id"|"run_id">): Promise<FileRef[]> {
     const signal = AbortSignal.any([this.closing.signal, AbortSignal.timeout(3000)]);
     const refs: FileRef[] = [];
     const files = await this.hyperbot.listOutputs(record.run_id,signal).catch(() => []);
@@ -496,6 +511,8 @@ export class ConversationBridge {
     const reply = replyObj.value;
     if (reply.status !== "waiting" && reply.status !== "streaming") return;
 
+    const turn = this.gateway.store.pendingTurns(accountId).find(t=>t.op===sendOpId);
+    if (turn) return this.groups.refresh(turn);
     const key = JSON.stringify([accountId, sendOpId]);
     const inFlight = this.reconciling.get(key);
     if (inFlight) {
@@ -578,6 +595,7 @@ export class ConversationBridge {
     const accounts = accountId ? [accountId] : this.gateway.store.listAccountIds();
     const pending: Array<Promise<void>> = [];
     for (const acc of accounts) {
+      this.groups.resume(acc);
       const replies = this.gateway.store.listObjects<Reply>(acc, "reply");
       for (const row of replies) {
         const r = row.value;
@@ -1105,6 +1123,7 @@ export class ConversationBridge {
   }
 
   close(): void {
+    this.groups.close();
     this.closing.abort();
     for (const controller of this.activeStreams.values()) {
       controller.abort();

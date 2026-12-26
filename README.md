@@ -51,3 +51,11 @@ The adapter implements the HM-C1 sandbox surface. Deployment validation is track
 Home uses an owned Bot. Pin it with HYPERBOT_DEFAULT_BOT_ID. New installations create Hyperbot with the upstream default instructions. DIGITALMATE_INITIAL_TOOLS overrides the initial get_utc_time, ask_user and save_text_artifact permissions. An unedited factory profile from the earlier adapter is upgraded in place with a version check. Custom profiles and existing tool grants are preserved.
 
 Other owned Bots are available for private conversations. Each account, target, Bot and generation has an independent conversation binding. Reset keeps history and starts a fresh conversation. Clear also hides previous messages and replies. The HM-C1 author values beebou and bee, and the bee_id field, are wire compatibility aliases. No role-specific extension, assignment socket or custom dispatch tool is required.
+
+### Native team mode
+
+Set HYPERBOT_PROFILE=application on Hyperbot and HYPERBOT_TEAM_BOT_IDS to a comma-separated allowlist of teammate Bot IDs on the adapter. Use a single-owner sandbox. This mode gives the listed teammates access to the shared Home conversation. Only include trusted Bots. Without an allowlist Home stays private. An unsupported profile or an unexpected roster fails closed.
+
+Each Home generation gets its own Hyperbot group. The adapter addresses the Home Bot once. For a newly provisioned team Home the initial instructions encourage direct answers for simple questions and native delegate for complex work matching a teammate. For a pinned or existing Bot, configure this preference in Hyperbot. The model decides when to hand off. Naming the teammate explicitly is also supported.
+
+The adapter observes the source message's public group Runs and published replies. A normal Home answer creates no team task. A teammate Run creates a task keyed by its Run ID and linked to the original input. The Home reply ends when work transfers, even when there is no public Home text. A teammate reply is attributed to its Bot ID. Direct messages to that same Bot use a separate private conversation. Private specialists and handoff summaries are never rendered. Pending turns resume from SQLite after restart. The mobile app uses its existing message.send, state.sync, activity.list and message.list methods.

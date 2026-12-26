@@ -131,6 +131,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       apiUrl: config.hyperbot.apiUrl,
       apiToken: config.hyperbot.apiToken,
       defaultBotId: config.hyperbot.defaultBotId,
+      teamBotIds: config.hyperbot.teamBotIds,
       initialTools: config.hyperbot.initialTools,
       homeBinding: store,
     });
@@ -164,7 +165,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
         kind: "run_completed",
         title: "Reply ready",
         body: "Your assistant finished replying.",
-        target: { kind: "task", id: info.taskId },
+        target: info.taskId ? { kind: "task", id: info.taskId } : {kind:"home"},
       });
     }
   });

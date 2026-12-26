@@ -29,6 +29,7 @@ export interface AdapterConfig {
     apiUrl: string;
     apiToken: string | undefined;
     defaultBotId: string;
+    teamBotIds?: string[];
     initialTools?: string[];
     healthPath: string;
     startCommand: string | undefined;
@@ -156,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
       apiUrl: hyperbotApiUrl,
       apiToken: hyperbotApiToken,
       defaultBotId: hyperbotDefaultBotId,
+      teamBotIds: env.HYPERBOT_TEAM_BOT_IDS?.split(",").map(s => s.trim()).filter(Boolean),
       initialTools: env.DIGITALMATE_INITIAL_TOOLS?.split(",").map(s => s.trim()).filter(Boolean),
       healthPath: hyperbotHealthPath,
       startCommand: hyperbotStartCommand,
