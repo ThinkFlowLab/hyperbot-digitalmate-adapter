@@ -7,6 +7,9 @@ export interface HyperbotRun {
   id: string;
   botId?: string;
   conversationId?: string;
+  groupId?: string;
+  parentRunId?: string;
+  childRunId?: string;
   state: string;
   attempt?: number;
   output?: string;
@@ -74,6 +77,7 @@ export interface HyperbotClientOptions {
   apiToken?: string;
   defaultBotId?: string;
   homeBinding?: HomeBinding;
+  teamBotIds?: string[];
   initialTools?: string[];
   fetchImpl?: typeof fetch;
   reconnectDelayMs?: number;
@@ -85,12 +89,14 @@ export const TERMINAL_RUN_STATES = new Set(["succeeded", "completed", "failed", 
 export class HyperbotClient {
   private readonly apiUrl: string;
   private readonly apiToken?: string;
+  readonly teamBotIds: readonly string[];
   readonly defaultBotId: string;
   private readonly fetchImpl: typeof fetch;
   private readonly reconnectDelayMs: number;
   private readonly maxReconnectAttempts: number;
 
   constructor(options: HyperbotClientOptions) {
+    this.teamBotIds = [...new Set(options.teamBotIds)].sort();
     this.homeBinding = options.homeBinding;
     this.initialTools = options.initialTools ?? ["get_utc_time", "ask_user", "save_text_artifact"];
     this.apiUrl = options.apiUrl.replace(/\/+$/, "");
@@ -117,6 +123,7 @@ export class HyperbotClient {
   ): Promise<T> {
     const res = await this.fetchImpl(`${this.apiUrl}${endpoint}`, {
       method,
+      signal: AbortSignal.timeout(30_000),
       headers: this.headers({
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
         ...extraHeaders,
@@ -127,6 +134,7 @@ export class HyperbotClient {
       const text = await res.text().catch(() => "");
       throw new Error(`Hyperbot ${method} ${endpoint} failed (${res.status}): ${text}`);
     }
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }
 
@@ -165,7 +173,8 @@ export class HyperbotClient {
       home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
         name: "Hyperbot",
         enabledTools: this.initialTools,
-      }, {"idempotency-key":"digitalmate-home-v2"});
+        ...(this.teamBotIds.length ? {instructions: "Answer simple requests directly. For complex, multi-step work use delegate with the best matching available teammate. If none fits, answer directly."} : {}),
+      }, {"idempotency-key":this.teamBotIds.length ? "digitalmate-team-v1" : "digitalmate-home-v2"});
     } else if (factoryProfile(home)) {
       await this.requestJson("PATCH", "/v1/bots/" + encodeURIComponent(home.id), {
         name: "Hyperbot", expectedVersion: home.profileVersion,
@@ -262,6 +271,53 @@ export class HyperbotClient {
       body,
       { "idempotency-key": input.idempotencyKey },
     );
+  }
+
+  async createTeam(home: string, key: string) {
+    const ids = [home, ...this.teamBotIds];
+    const bots = await this.listBots();
+    if (this.teamBotIds.includes(home) || ids.some(id => !bots.some(b => b.id === id && !b.shared))) {
+      throw new Hmc1ProtocolError("FORBIDDEN", "Invalid team membership");
+    }
+    const group = await this.requestJson<{id:string}>("POST","/v1/groups",{name:"Home " + key.slice(0,8)});
+    for (const id of ids) await this.requestJson("PUT","/v1/groups/"+encodeURIComponent(group.id)+"/members/bot/"+encodeURIComponent(id));
+    return group;
+  }
+
+  async sendTeamMessage(groupId:string, input: Parameters<HyperbotClient["sendMessage"]>[1]) {
+    const home = await this.resolveBotId();
+    const group = "/v1/groups/" + encodeURIComponent(groupId);
+    const members = await this.requestJson<Array<{kind:string;id:string}>>("GET",group+"/members");
+    const actors = members.filter(m=>m.kind==="bot").map(m=>m.id).sort();
+    if (members.length !== actors.length + 1 || JSON.stringify(actors) !== JSON.stringify([home,...this.teamBotIds].sort()))
+      throw new Hmc1ProtocolError("FORBIDDEN","Home membership changed");
+    return this.requestJson<{message:HyperbotMessage; runs:HyperbotRun[]}>("POST",group+"/messages",{
+      input:input.text, mentionedBotIds:[home], artifactIds:input.artifactIds,replyToMessageId:input.replyToMessageId
+    },{"idempotency-key":input.idempotencyKey});
+  }
+
+  async groupTurn(groupId:string, source:string, root:string) {
+    const prefix = "/v1/groups/"+encodeURIComponent(groupId);
+    const ctx = await this.requestJson<{source:{id:string};runs:HyperbotRun[]}>("GET",
+      prefix+"/runs/"+encodeURIComponent(root)+"/context");
+    if (ctx.source.id !== source || !ctx.runs.some(r=>r.id===root && r.groupId===groupId))
+      throw new Error("Unrelated group turn");
+    const runs = ctx.runs.filter(r=>r.groupId===groupId);
+    type Published = {id:string;groupId:string;runId:string;authorKind:string;authorId:string;at:string;text:string};
+    const messages: Published[] = [];
+    if (runs.some(r=>TERMINAL_RUN_STATES.has(r.state)) || runs.length > 1) {
+      let after = source;
+      for (;;) {
+        const page = await this.requestJson<Published[]>("GET",prefix+"/messages?after="+encodeURIComponent(after));
+        messages.push(...page.filter(m=>m.groupId===groupId && m.authorKind==="bot" &&
+          runs.some(r=>r.id===m.runId && r.botId===m.authorId)));
+        if (page.length < 100) break;
+        const next = page.at(-1)!.id;
+        if (next === after) throw new Error("Invalid group cursor");
+        after = next;
+      }
+    }
+    return {runs,messages};
   }
 
   async getRun(runId: string): Promise<HyperbotRun> {

@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { Change, ProjectionKind, Receipt } from "../hmc1/types.js";
 import { hashPayload, Hmc1ProtocolError } from "../hmc1/validation.js";
 
+export type GroupTurn = {account:string; op:string; groupId:string; source:string; root:string; home:string; team:readonly string[]};
+
 export type BeginOperationResult =
   | { kind: "new"; receipt: Receipt }
   | { kind: "replay"; receipt: Receipt }
@@ -73,6 +75,9 @@ export class AdapterStore {
         PRIMARY KEY(account_id, target, bot_id, generation)
       );
 
+      CREATE TABLE IF NOT EXISTS group_turns (
+        account TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(account,op)
+      );
       CREATE TABLE IF NOT EXISTS stop_intents (
         account_id TEXT NOT NULL, send_id TEXT NOT NULL, stop_id TEXT NOT NULL,
         PRIMARY KEY(account_id, send_id, stop_id)
@@ -138,6 +143,18 @@ export class AdapterStore {
 
   bindConversation(key: string, id: string): void {
     this.db.prepare("UPDATE conversation_bindings SET conversation_id=? WHERE creation_key=?").run(id, key);
+  }
+
+  trackTurn(turn:GroupTurn) {
+    this.db.prepare("INSERT INTO group_turns VALUES (?,?,?)").run(turn.account,turn.op,JSON.stringify(turn));
+  }
+
+  pendingTurns(account:string):GroupTurn[] {
+    return this.db.prepare("SELECT data FROM group_turns WHERE account=?").all(account).map(r=>JSON.parse(String(r.data)));
+  }
+
+  finishTurn(account:string,op:string) {
+    this.db.prepare("DELETE FROM group_turns WHERE account=? AND op=?").run(account,op);
   }
 
   private nextRevision(accountId: string): number {
