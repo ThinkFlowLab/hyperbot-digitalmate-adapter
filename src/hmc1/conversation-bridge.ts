@@ -1,5 +1,5 @@
 import { GroupObserver } from "./group-observer.js";
-import { BotDirectory } from "./bot-directory.js";
+import { BotDirectory, HISTORY_PREFIX } from "./bot-directory.js";
 import crypto from "node:crypto";
 import type { HyperbotActionRequest, HyperbotClient, HyperbotRun, HyperbotRunEvent } from "../hyperbot/client.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
@@ -253,12 +253,13 @@ export class ConversationBridge {
       const send = team ? this.hyperbot.sendTeamMessage : this.hyperbot.sendMessage;
       const dispatched = await send.call(this.hyperbot,conversationId, {
         text: text ?? "",
-        replyToMessageId: replyTo,
+        replyToMessageId: beeId && replyTo?.startsWith(HISTORY_PREFIX) ? replyTo.slice(HISTORY_PREFIX.length) : replyTo,
         ...(artifactIds.length > 0 ? { artifactIds } : {}),
         idempotencyKey: opId,
       });
 
-      const userMessageId = dispatched.message?.id || `msg-u-${crypto.randomUUID().slice(0, 8)}`;
+      const prefix = beeId ? HISTORY_PREFIX : "";
+      const userMessageId = prefix + (dispatched.message?.id || `msg-u-${crypto.randomUUID().slice(0, 8)}`);
       const run = dispatched.runs?.[0];
       if (!run?.id) {
         throw new Error("Hyperbot dispatch response did not include a run");
@@ -266,7 +267,7 @@ export class ConversationBridge {
 
       if (team && (run.groupId !== conversationId || run.botId !== await this.hyperbot.resolveBotId() || !dispatched.message.id))
         throw new Error("Unexpected group dispatch");
-      const replyMessageId = `msg-a-${run.id}`;
+      const replyMessageId = prefix + `msg-a-${run.id}`;
       const taskId = `task-${run.id}`;
       const nowIso = new Date().toISOString();
 

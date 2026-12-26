@@ -143,8 +143,12 @@ export class GroupObserver {
             refs.get(messages.find((m) => m.runId === run.id)?.id ?? "") ?? [],
         };
         store.upsertObject(a, "task", id, task);
-        if (!prev && input?.text)
-          this.directory.add(a, { ...input, bee_id: run.botId }, id, "input");
+        if (!prev && input?.text) {
+          // A native parent/child edge is the evidence for the mobile dispatch label.
+          const handoff = run.parentRunId === root.id;
+          this.directory.add(a, { ...input, author: handoff ? "beebou" : "user", bee_id: run.botId },
+            id, handoff ? "dispatch" : "input");
+        }
       }
       for (const m of published) {
         const direct = m.runId === root.id;

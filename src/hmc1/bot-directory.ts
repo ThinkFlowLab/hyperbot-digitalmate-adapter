@@ -4,6 +4,8 @@ import type { AdapterStore } from "../store/sqlite-store.js";
 import type { Task, Message } from "./types.js";
 import { Hmc1ProtocolError, hashPayload } from "./validation.js";
 
+export const HISTORY_PREFIX = "bee-conversation:";
+
 export type BotRow = {
   bee_id: string;
   name: string;
@@ -13,7 +15,7 @@ export type BotRow = {
 type Activity = {
   activity_id: string;
   role: "beebou" | "user" | "bee";
-  kind: "input" | "report";
+  kind: "input" | "report" | "dispatch";
   text: string;
   at: string;
   bee_id?: string;
@@ -66,7 +68,8 @@ export class BotDirectory {
     kind: Activity["kind"],
   ) {
     const activity: Activity = {
-      activity_id: randomUUID(),
+      activity_id: message.message_id.startsWith(HISTORY_PREFIX)
+        ? message.message_id.slice(HISTORY_PREFIX.length) : randomUUID(),
       task_id: taskId,
       role: message.author,
       kind,
