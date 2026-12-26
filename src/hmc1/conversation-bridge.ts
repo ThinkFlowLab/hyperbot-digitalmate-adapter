@@ -49,6 +49,7 @@ const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
 const FILE_REF_KEYS = new Set(["file_id", "version"]);
 
 export interface MessageFileResolver {
+  claimFiles(account: string, refs: FileRef[]): void;
   importOutput?(account: string, file: import("../hyperbot/client.js").OutputFile, bytes: Buffer): FileRef;
   getFileInfo(accountId: string, fileId: string, version?: string): { name: string; version: string };
   getVersionBytes(
@@ -206,6 +207,7 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "delivery must be 'normal' or 'queue'");
     }
 
+    if (fileRefs.length && !this.fileResolver) throw new Hmc1ProtocolError("UNSUPPORTED","Attachments unavailable");
     const opId = params.operation_id;
     const beeId = params.bee_id as string | undefined;
     const replyTo = params.reply_to as string | undefined;
@@ -224,6 +226,7 @@ export class ConversationBridge {
 
     const store = this.gateway.store;
     if (!beeId && store.pendingStops(session.accountId, opId).length) {
+      if (fileRefs.length) this.fileResolver?.claimFiles(session.accountId,fileRefs);
       const messageId = crypto.randomUUID();
       const receipt: Receipt = {operation_id:opId,method:"message.send",status:"accepted",
         effect:{kind:"message",message_id:messageId}};
@@ -243,6 +246,7 @@ export class ConversationBridge {
       if (beeId) await this.directory.requireWrite(session.accountId,beeId);
       const artifactIds: string[] = [];
       if (fileRefs.length > 0 && this.fileResolver) {
+        this.fileResolver.claimFiles(session.accountId,fileRefs);
         for (let i = 0; i < fileRefs.length; i++) {
           const ref = fileRefs[i]!;
           const info = this.fileResolver.getFileInfo(session.accountId, ref.file_id, ref.version);

@@ -124,6 +124,14 @@ export class FileService {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS upload_drafts (
+        account_id TEXT NOT NULL, file_id TEXT NOT NULL, version TEXT NOT NULL,
+        PRIMARY KEY(account_id, file_id)
+      );
+      CREATE TABLE IF NOT EXISTS pending_discards (
+        account_id TEXT NOT NULL, operation_id TEXT NOT NULL, file_id TEXT NOT NULL, version TEXT NOT NULL,
+        PRIMARY KEY(account_id, operation_id)
+      );
       CREATE TABLE IF NOT EXISTS files (
         account_id TEXT NOT NULL,
         file_id TEXT NOT NULL,
@@ -151,6 +159,10 @@ export class FileService {
       );
     `);
 
+    for (const row of this.db.prepare("SELECT * FROM pending_discards").all()) {
+      this.finishDiscard(String(row.account_id), String(row.operation_id), String(row.file_id), String(row.version));
+    }
+    this.gateway.registerMethod("file.discard", (p, s) => this.discard(p, s.accountId));
     this.gateway.registerMethod("file.transfer.begin", (p, s) => this.handleTransferBegin(p, s));
     this.gateway.registerMethod("file.transfer.append", (p, s) => this.handleTransferAppend(p, s));
     this.gateway.registerMethod("file.transfer.commit", (p, s) => this.handleTransferCommit(p, s));
@@ -159,6 +171,72 @@ export class FileService {
     this.gateway.registerMethod("file.transfer.info", (p, s) => this.handleTransferInfo(p, s));
     this.gateway.registerMethod("artifact.list", (p, s) => this.handleArtifactList(p, s));
     this.gateway.registerMethod("artifact.listRecent", (p, s) => this.handleArtifactListRecent(p, s));
+  }
+
+  private mutateFiles<T>(work: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // Reserve the entire set before the first network call. An uncertain
+  // upstream submission cannot safely be treated as an unpublished draft.
+  claimFiles(account: string, refs: {file_id:string; version:string}[]) {
+    this.mutateFiles(() => {
+      for (const ref of refs) {
+        this.getFileInfo(account, ref.file_id, ref.version);
+        this.db.prepare("DELETE FROM upload_drafts WHERE account_id=? AND file_id=?").run(account, ref.file_id);
+      }
+    });
+  }
+
+  private finishDiscard(account: string, operation_id: string, file_id: string, version: string): Receipt {
+    const result: Receipt = {method:"file.discard",operation_id,status:"accepted",effect:{kind:"discarded",file_id}};
+    this.store.saveOperationReceipt(account,result);
+    // Metadata was already withdrawn. If the disk is unavailable the
+    // pending row survives and startup retries just this unpublished blob.
+    try {
+      fs.rmSync(this.blobPath(file_id,version),{force:true});
+      this.db.prepare("DELETE FROM pending_discards WHERE account_id=? AND operation_id=?").run(account,operation_id);
+    } catch { /* retry on startup */ }
+    return result;
+  }
+
+  private discard(params: Record<string,unknown>, account: string): Receipt {
+    const method = "file.discard";
+    assertNoUnknownKeys(params, new Set(["operation_id","file_id","version"]), method);
+    const {operation_id,file_id,version} = params;
+    if (!isLowercaseUuidV4(operation_id) || !isValidId(file_id) || !isValidId(version))
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Expected an operation, file and version");
+    const begin = this.store.beginOperation(account, operation_id, method, params);
+    if (begin.kind === "conflict") throw new Hmc1ProtocolError("CONFLICT","Operation already used");
+    if (begin.kind === "replay" && begin.receipt.status !== "pending") return begin.receipt;
+    try {
+      this.mutateFiles(() => {
+        if (this.db.prepare("SELECT 1 FROM pending_discards WHERE account_id=? AND operation_id=?")
+            .get(account,operation_id)) return;
+        const current = this.getFileInfo(account, file_id);
+        if (current.version !== version) throw new Hmc1ProtocolError("STALE_TARGET","File version changed");
+        const removed = this.db.prepare("DELETE FROM upload_drafts WHERE account_id=? AND file_id=? AND version=?")
+          .run(account,file_id,version);
+        if (!removed.changes) throw new Hmc1ProtocolError("CONFLICT","Only unpublished uploads may be discarded");
+        this.db.prepare("DELETE FROM file_versions WHERE account_id=? AND file_id=?").run(account,file_id);
+        this.db.prepare("DELETE FROM files WHERE account_id=? AND file_id=?").run(account,file_id);
+        this.db.prepare("INSERT INTO pending_discards VALUES (?,?,?,?)").run(account,operation_id,file_id,version);
+      });
+    } catch (error) {
+      if (!(error instanceof Hmc1ProtocolError)) throw error;
+      const receipt: Receipt = {method,operation_id,status:"rejected",error:error.fault};
+      this.store.saveOperationReceipt(account,receipt);
+      return receipt;
+    }
+    return this.finishDiscard(account,operation_id,file_id,version);
   }
 
   private blobPath(fileId: string, version: string): string {
@@ -246,6 +324,11 @@ export class FileService {
       )
       .run(accountId, fileId, version, input.mediaType, input.bytes.length, sha256, now);
 
+    // Only new user uploads are discardable. Never infer that legacy
+    // records or files delivered by a Bot are unreferenced.
+    if (editable && isLowercaseUuidV4(input.operationId)) {
+      this.db.prepare("INSERT INTO upload_drafts VALUES (?,?,?)").run(accountId,fileId,version);
+    }
     const fileInfo: FileInfo = {
       file_id: fileId,
       version,
