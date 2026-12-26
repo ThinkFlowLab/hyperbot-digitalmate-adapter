@@ -21,6 +21,21 @@ export interface RuntimeSdk {
   ): Promise<{ id: string; botId: string }>;
   postMessage(id: string, input: Input, key: string): Promise<Dispatch>;
   postGroupMessage(id: string, input: Input, key: string): Promise<Dispatch>;
+  conversationChat(
+    id: string,
+    before?: string,
+  ): Promise<{
+    before?: string | null;
+    messages: Array<{
+      id: string;
+      runId: string | null;
+      authorId: string;
+      authorKind: string;
+      at: string;
+      text: string;
+    }>;
+    runs: Array<{ sourceMessageId: string; run: HyperbotRun }>;
+  }>;
   getRun(id: string): Promise<HyperbotRun>;
   runEvents(
     filter: object,
@@ -53,6 +68,7 @@ export async function connectSdk(
     requestTimeoutMs: 30000,
   });
   for (const key of [
+    "conversationChat",
     "createConversation",
     "postMessage",
     "postGroupMessage",

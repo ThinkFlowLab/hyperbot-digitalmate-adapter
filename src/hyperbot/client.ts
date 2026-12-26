@@ -11,6 +11,8 @@ export interface HyperbotRun {
   groupId?: string;
   parentRunId?: string;
   childRunId?: string;
+  triggerSource?: string;
+  triggerName?: string;
   state: string;
   attempt?: number;
   output?: string;

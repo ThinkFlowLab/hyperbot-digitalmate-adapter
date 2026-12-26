@@ -378,7 +378,7 @@ export class ConversationBridge {
   private readonly closing = new AbortController();
   private readonly publishing = new Map<string, Promise<void>>();
 
-  private async collectOutputs(record: Pick<RequestRecord,"account_id"|"run_id">): Promise<FileRef[]> {
+  async collectOutputs(record: Pick<RequestRecord,"account_id"|"run_id">): Promise<FileRef[]> {
     const signal = AbortSignal.any([this.closing.signal, AbortSignal.timeout(3000)]);
     const refs: FileRef[] = [];
     const files = await this.hyperbot.listOutputs(record.run_id,signal).catch(() => []);

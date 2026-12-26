@@ -75,6 +75,9 @@ export class AdapterStore {
         PRIMARY KEY(account_id, target, bot_id, generation)
       );
 
+      CREATE TABLE IF NOT EXISTS feed_positions (
+        account TEXT NOT NULL, feed TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(account,feed)
+      );
       CREATE TABLE IF NOT EXISTS group_turns (
         account TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(account,op)
       );
@@ -143,6 +146,21 @@ export class AdapterStore {
 
   bindConversation(key: string, id: string): void {
     this.db.prepare("UPDATE conversation_bindings SET conversation_id=? WHERE creation_key=?").run(id, key);
+  }
+
+  feedPosition(account:string,feed:string):number {
+    return Number(this.db.prepare("SELECT position FROM feed_positions WHERE account=? AND feed=?").get(account,feed)?.position??0);
+  }
+
+  advanceFeed(account:string,feed:string,position:number) {
+    this.db.prepare("INSERT INTO feed_positions VALUES(?,?,?) ON CONFLICT(account,feed) DO UPDATE SET position=max(position,excluded.position)").run(account,feed,position);
+  }
+
+  currentTarget(account:string,conversation:string,bot:string): string | undefined {
+    return this.db.prepare(`SELECT b.target FROM conversation_bindings b JOIN projections p
+      ON p.account_id=b.account_id AND p.kind='context' AND p.object_id=b.target AND p.deleted=0
+      AND json_extract(p.value_json,'$.generation')=b.generation
+      WHERE b.account_id=? AND b.conversation_id=? AND b.bot_id=?`).get(account,conversation,bot)?.target as string|undefined;
   }
 
   trackTurn(turn:GroupTurn) {
