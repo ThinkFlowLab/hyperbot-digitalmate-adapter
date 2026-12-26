@@ -1,19 +1,11 @@
-import { Hmc1Gateway, type Hmc1Session, type MethodHandler } from "../src/hmc1/transport.js";
+import { Hmc1Gateway, type Hmc1Session } from "../src/hmc1/transport.js";
 import { ConversationBridge } from "../src/hmc1/conversation-bridge.js";
 import { AdapterStore } from "../src/store/sqlite-store.js";
 import { HyperbotClient } from "../src/hyperbot/client.js";
 
-class Gateway extends Hmc1Gateway {
-  override registerMethod(name: string, handler: MethodHandler) {
-    super.registerMethod(name, handler);
-    (this.handlers ??= new Map()).set(name, handler);
-  }
-  declare handlers: Map<string, MethodHandler>;
-}
-
 export function fixture(file = ":memory:", upstream?: typeof fetch) {
   const store = new AdapterStore(file);
-  const gateway = new Gateway({store});
+  const gateway = new Hmc1Gateway({store});
   let serial = 0;
   const keys: string[] = [];
   const targets: string[] = [];
@@ -38,7 +30,7 @@ export function fixture(file = ":memory:", upstream?: typeof fetch) {
   };
   const bridge = new ConversationBridge(gateway, client);
   const rpc = async (method: string, params: Record<string,unknown>, accountId="a"): Promise<any> =>
-    gateway.handlers.get(method)!(params, {accountId} as Hmc1Session);
+    gateway.dispatch(method, params, {accountId} as Hmc1Session);
   const send = (extra = {}) => rpc("message.send",{text:"test " + ++serial, operation_id:crypto.randomUUID(),...extra});
   return {rpc,send,targets,keys,client,store,gateway,bridge,terminal,close(){bridge.close();store.close();}};
 }

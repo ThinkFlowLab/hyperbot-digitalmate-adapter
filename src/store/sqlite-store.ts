@@ -70,6 +70,10 @@ export class AdapterStore {
         PRIMARY KEY(account_id, target, bot_id, generation)
       );
 
+      CREATE TABLE IF NOT EXISTS stop_intents (
+        account_id TEXT NOT NULL, send_id TEXT NOT NULL, stop_id TEXT NOT NULL,
+        PRIMARY KEY(account_id, send_id, stop_id)
+      );
       CREATE TABLE IF NOT EXISTS operations (
         account_id TEXT NOT NULL,
         operation_id TEXT NOT NULL,
@@ -182,7 +186,27 @@ export class AdapterStore {
       )
       .run(accountId, operationId, method, payloadHash, "pending", JSON.stringify(pending), now, now);
 
+    if (method !== "message.send" || params.bee_id !== undefined) this.finishStops(accountId, operationId, false);
     return { kind: "new", receipt: pending };
+  }
+
+  rememberStop(account: string, send: string, stop: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO stop_intents VALUES (?, ?, ?)").run(account, send, stop);
+  }
+
+  pendingStops(account: string, send: string): string[] {
+    return this.db.prepare("SELECT stop_id FROM stop_intents WHERE account_id=? AND send_id=?")
+      .all(account, send).map(row => String(row.stop_id));
+  }
+
+  finishStops(account: string, send: string, valid: boolean): void {
+    for (const id of this.pendingStops(account, send)) {
+      const base = {operation_id:id, method:"reply.stop"};
+      this.saveOperationReceipt(account, valid
+        ? {...base,status:"accepted",effect:{kind:"reply",send_operation_id:send}}
+        : {...base,status:"rejected",error:{code:"STALE_TARGET",message:"Not a Home send",trace_id:crypto.randomUUID()}});
+    }
+    this.db.prepare("DELETE FROM stop_intents WHERE account_id=? AND send_id=?").run(account,send);
   }
 
   saveOperationReceipt(accountId: string, receipt: Receipt): void {
