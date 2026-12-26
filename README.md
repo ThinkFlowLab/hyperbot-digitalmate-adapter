@@ -78,4 +78,10 @@ The test starts the Hyperbot HTTP API, SQLite store, SDK and the adapter on ephe
 It sends HM-C1 messages over WebSocket with scripted model decisions, without a model key.
 It checks a task-free direct reply, specialist reuse, switching projects and resuming one after restart, a second unrelated role,
 adapter restart, Home generation reset, mobile activity attribution and isolation of private history.
-Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
+For the native worker test, use a built Hyperbot checkout containing ThinkFlowLab/hyperbot#876 and its Python worker environment. The default interpreter is .venv/bin/python in that checkout. Set HYPERBOT_TEST_PYTHON to an absolute path to override it.
+
+```sh
+HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:native
+```
+
+This runs the real worker against a local model fixture. It checks correction of a mismatched project reference, operation replay, separation of private Bot messages from user chats and activity, reply retrieval after an adapter restart and isolation after a Home reset. Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
