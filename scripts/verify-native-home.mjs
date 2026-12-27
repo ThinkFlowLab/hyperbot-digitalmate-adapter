@@ -60,6 +60,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
       return call("save_text_artifact",{name:"table.csv",format:"text",text:"标题,金额\n"+beta+",10.20"});
     }
     if (action === "city") {
+      if (!system.includes("without reading phone location")) return respond("missing scope");
       if (feedback) return respond(feedback.includes(alpha) && !feedback.includes("receipt_token")?"located":"missing");
       return call("read_device_city",{});
     }
