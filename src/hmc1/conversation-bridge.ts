@@ -1,3 +1,4 @@
+import { registerPlans } from "./plans.js";
 import { registerReports, withdrawReports } from "./reports.js";
 import { displayMessage } from "./message-detail.js";
 import { registerSkills } from "./skills.js";
@@ -79,7 +80,9 @@ export class ConversationBridge {
 
   setFileResolver(resolver: MessageFileResolver): void {
     this.fileResolver = resolver;
-    this.groups.onDelivery = registerReports(this.gateway,resolver);
+    const report = registerReports(this.gateway,resolver);
+    const plan = registerPlans(this.gateway,resolver);
+    this.groups.onDelivery = (account,msg) => {report(account,msg);plan(account,msg);};
   }
 
   setInteractionBridge(bridge: InteractionBridge): void {
