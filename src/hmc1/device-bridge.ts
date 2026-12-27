@@ -48,7 +48,7 @@ export class DeviceBridge {
         this.gateway.emitEvent(accountId, "device.cancel", {
           command_id: commandId,
           reason: "expired",
-        });
+        }, s => options?.only ? options.only === s : s.deviceCapabilities.includes(input.kind));
         reject(new Error(`Device request ${commandId} (${input.kind}) timed out`));
       }, timeoutMs);
       timer.unref?.();
@@ -86,17 +86,20 @@ export class DeviceBridge {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "command_id, receipt_token, and status are required");
     }
     const entry = this.pending.get(params.command_id);
-    if (!entry || (entry.only && entry.only!==session) || entry.accountId !== session.accountId || entry.receiptToken !== params.receipt_token) {
+    const ack = {command_id:params.command_id,status:"recorded" as const};
+    if (!entry) {
+      this.gateway.store.deviceReceipt(session.accountId,params.command_id,params.receipt_token,params,false);
+      return ack;
+    }
+    if ((entry.only && entry.only!==session) || entry.accountId !== session.accountId || entry.receiptToken !== params.receipt_token) {
       throw new Hmc1ProtocolError("NOT_FOUND", `Unknown or expired device command ${params.command_id}`);
     }
     if(params.status==="ok" && entry.kind!==params.kind) throw new Hmc1ProtocolError("INVALID_ARGUMENT","Wrong device result kind");
+    this.gateway.store.deviceReceipt(session.accountId,params.command_id,params.receipt_token,params,true);
     clearTimeout(entry.timer);
     this.pending.delete(params.command_id);
     entry.resolve(params);
-    return {
-      command_id: params.command_id,
-      status: "recorded" as const,
-    };
+    return ack;
   }
 
   close(): void {

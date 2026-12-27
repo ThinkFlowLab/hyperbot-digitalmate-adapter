@@ -92,6 +92,8 @@ This runs the real worker against a local model fixture. It checks correction of
 
 ### Long answers
 
+After a device result is recorded, the same account can retry the identical result with the original receipt token following a lost acknowledgement or adapter restart. Changed results conflict. The receipt table retains digests and command identity only. A replay never reruns a phone action. Pending reads still require their original live connection.
+
 Calendar reads require an explicit time zone. The adapter converts each boundary to UTC before dispatch and retry matching. Intervals are half-open and may span up to 31 elapsed days. Access still depends on the originating phone and its permissions.
 
 Home and direct Bot streams skip live drafts over 32,768 UTF-8 bytes. A skipped snapshot advances the observed upstream revision without emitting a blank frame or consuming a mobile sequence number. A later replacement that fits can resume streaming.
