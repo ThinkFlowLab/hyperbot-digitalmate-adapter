@@ -1,3 +1,4 @@
+import { DeviceTools } from "./hmc1/device-tools.js";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
@@ -186,6 +187,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
     oauthCallbackUrl: config.oauthCallbackUrl,
   });
   const deviceBridge = new DeviceBridge(gateway);
+  if(config.deviceSocket) bridge.deviceTools=new DeviceTools(hyperbotClient,deviceBridge);
   const fileService = new FileService({
     workspaceDir: config.workspaceDir,
     store,
@@ -290,6 +292,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
 
   const start = async (): Promise<RunningAdapterServer> => {
     await hyperbotClient.loadSdk(config.hyperbot.sdkPath);
+    const closeTools=config.deviceSocket ? await bridge.deviceTools?.listen(config.deviceSocket) : undefined;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(config.port, config.host, () => {
@@ -316,6 +319,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       gateway.closeAll(1012, "service_restart");
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      closeTools?.();
       deviceBridge.close();
       pushService.close();
       fileService.close();

@@ -1,3 +1,4 @@
+import { mobileProfile } from "../dist/src/hyperbot/mobile-profile.js";
 import { mobileRpc } from "./mobile-rpc.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -46,6 +47,14 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     }
     const result = messages.at(-1);
     const feedback = result.role === "tool" ? result.content : "";
+    if (action === "city") {
+      if (feedback) return respond(feedback.includes(alpha) && !feedback.includes("receipt_token")?"located":"missing");
+      return call("read_device_city",{});
+    }
+    if (action === "calendar") {
+      if (feedback) return respond(feedback.includes("permission_denied")?"denied":"missing");
+      return call("read_device_calendar",{start:"2026-04-04T00:00:00Z",end:"2026-04-05T00:00:00Z"});
+    }
     if (action === "send") {
       if (feedback) return respond(feedback.includes("receipt") ? "submitted" : "missing");
       return call("send_bot_message", {bot_id:id, project:alpha, message:note, artifact_ids:[]});
@@ -71,9 +80,11 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   const tokens = {api:randomUUID(), worker:randomUUID()};
   const worker = await spawnWorker(t, tokens.worker, {name:"mobile", url:model.url}, {},
     process.env.HYPERBOT_TEST_PYTHON, {cwd});
-  const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), {HYPERBOT_PROFILE:"application"}, {cwd});
+  const profile=mobileProfile({HYPERBOT_SDK_PATH:join(cwd,"packages/sdk")});
+  t.after(profile.close);
+  const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), profile.env, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
-  const config = loadConfig({DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
+  const config = loadConfig({...profile.env,DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx,read_device_city,read_device_calendar", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
   let app, ws;
@@ -87,7 +98,16 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     app = await createAdapterServer({config}).start();
     ws = new WebSocket("ws://127.0.0.1:" + app.port + "/digitalmate/ws");
     await once(ws, "open");
-    const opened = await rpc("session.open", {device_capabilities:[]});
+    ws.on("message",async data=>{
+      const frame=JSON.parse(data.toString());
+      if(frame.event!=="device.request") return;
+      const {command_id,receipt_token,kind,source_message_id}=frame.data;
+      assert.ok(source_message_id);
+      const ack=await rpc("device.result",{command_id,receipt_token,...(kind==="city.read" ?
+        {kind,status:"ok",city:alpha}:{status:"permission_denied"})});
+      assert.equal(ack.status,"recorded");
+    });
+    const opened = await rpc("session.open", {device_capabilities:["city.read","calendar.read"]});
     assert.ok(opened.features.includes("skills"));
     assert.ok(opened.features.includes("diagnostics"));
     await rpc("state.sync");
@@ -162,4 +182,6 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   assert.ok(!observations.at(-1).includes(delivered));
   await send("old","beebou","isolated");
   assert.equal((await client.listBots()).length,2);
+  await send("city","beebou","located");
+  await send("calendar","beebou","denied");
 });
