@@ -380,9 +380,10 @@ export class HyperbotClient {
     return this.requestJson("GET", `/v1/runs/${encodeURIComponent(runId)}`);
   }
 
-  async cancelRun(runId: string, expectedAttempt?: number): Promise<HyperbotRun> {
+  async cancelRun(runId: string, expectedAttempt?: number, onlyIfQueued=false): Promise<HyperbotRun> {
     const body: Record<string, unknown> = {};
     if (expectedAttempt !== undefined) body.expectedAttempt = expectedAttempt;
+    if (onlyIfQueued) body.onlyIfQueued=true;
     return this.requestJson("POST", `/v1/runs/${encodeURIComponent(runId)}/cancel`, body);
   }
 
@@ -398,6 +399,10 @@ export class HyperbotClient {
     if (input.text !== undefined) body.text = input.text;
     if (input.expectedAttempt !== undefined) body.expectedAttempt = input.expectedAttempt;
     return this.requestJson("POST", `/v1/actions/${encodeURIComponent(actionId)}/resolve`, body);
+  }
+
+  async steering(run:string,attempt:number):Promise<{id:string;runId:string;attempt:number;status:string}[]> {
+    return this.requestJson("GET","/v1/runs/"+encodeURIComponent(run)+"/steering?attempt="+attempt);
   }
 
   async steerRun(

@@ -105,6 +105,17 @@ export class ConversationBridge {
       (account,info)=>this.onRunCompleted?.(account,info),
       account=>this.interactionBridge?.syncInbox(account));
 
+    gateway.reconcileControl=async(account,op)=>{
+      const link=gateway.store.steeringLink(account,op);
+      if (!link) return;
+      const entries=await hyperbot.steering(link.run,link.attempt).catch(()=>[]);
+      const entry=entries.find(x=>x.runId===link.run && x.id===link.native_id && x.attempt===link.attempt);
+      if (!entry || !["received","not_received"].includes(entry.status)) return;
+      const current=gateway.store.getOperation(account,op);
+      if (current?.status==="accepted" && current.progress?.phase==="pending_apply")
+        gateway.store.saveOperationReceipt(account,{...current,progress:{...current.progress,
+          phase:entry.status==="received"?"applied":"unapplied"}});
+    };
     registerSkills(gateway,hyperbot);
     registerNotifications(gateway);
     gateway.registerMethod("message.send", (p, s) => this.handleMessageSend(p, s));
@@ -320,10 +331,10 @@ export class ConversationBridge {
           task_id: taskId,
           bee_id: beeId ?? run.botId ?? this.hyperbot.defaultBotId,
           title: (text ?? "").slice(0, 80) || "Task",
-          run_id: run.id,
+          ...(run.state==="queued"?{}:{run_id:run.id}),
           source_message_id: userMessageId,
           status: run.state === "queued" ? "queued" : "running",
-          available_actions: ["steer", "stop"],
+          available_actions: run.state==="queued"?["cancel_queue"]:["steer", "stop"],
           files: fileRefs,
         };
         if (team) store.trackTurn({account:session.accountId,op:opId,groupId:conversationId,source:userMessageId,
@@ -497,6 +508,7 @@ export class ConversationBridge {
       if (existingTask && !existingTask.deleted) {
         const updatedTask: Task = {
           ...existingTask.value,
+          run_id:record.run_id,
           status: outcome === "completed" ? "succeeded" : outcome === "cancelled" ? "stopped" : "failed",
           available_actions: [],
           ...(outcome === "failed" ? { failure: errorMsg ?? "Run failed" } : {}),
@@ -650,6 +662,14 @@ export class ConversationBridge {
         .catch(() => { /* Leave waiting for state.sync reconciliation. */ });
     };
 
+    const started=(state:string)=>{
+      if(state!=="running" && !state.startsWith("waiting")) return;
+      const row=this.gateway.store.getObject<Task>(record.account_id,"task",record.task_id);
+      if (!row || row.deleted || row.value.status!=="queued") return;
+      this.directory.saveTask(record.account_id,{...row.value,run_id:record.run_id,
+        status:state==="running"?"running":"waiting",available_actions:["steer","stop"]});
+      this.gateway.emitStateChanged(record.account_id);
+    };
     const handleEvent = (ev: HyperbotRunEvent): void => {
       if (finalized) return;
 
@@ -706,6 +726,7 @@ export class ConversationBridge {
           void this.interactionBridge.syncInbox(record.account_id).catch(() => {});
         }
         const state = String(ev.state);
+        started(state);
         if (typeof ev.attempt === "number") {
           record.attempt = ev.attempt;
         }
@@ -729,6 +750,7 @@ export class ConversationBridge {
     const handleReconcile = (run: HyperbotRun): void => {
       if (finalized) return;
       if (run.attempt !== undefined) record.attempt = run.attempt;
+      started(run.state);
       if (run.state === "succeeded" || run.state === "completed") {
         finalize("completed", undefined, run.output ?? (draftText || lastNonEmptyDraftText));
       } else if (run.state === "failed") {
@@ -929,7 +951,7 @@ export class ConversationBridge {
     }
     if (begin.kind === "replay") return begin.receipt;
 
-    if (action === "preempt" || action === "retry" || action === "cancel_queue" || action === "append_queue") {
+    if (action === "preempt" || action === "retry" || action === "append_queue") {
       const fault = {
         code: "UNSUPPORTED" as const,
         message: `task.control action "${action}" is not supported by Hyperbot upstream`,
@@ -949,6 +971,30 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("NOT_FOUND", `Task ${taskId} not found`);
     }
 
+    if (action==="cancel_queue") {
+      assertNoUnknownKeys(params,new Set(["operation_id","task_id","expected_revision","action"]),"cancel_queue");
+      if (!Number.isSafeInteger(params.expected_revision)||Number(params.expected_revision)<1)
+        throw new Hmc1ProtocolError("INVALID_ARGUMENT","Invalid task revision");
+      if (taskRow.revision!==params.expected_revision || taskRow.value.status!=="queued" ||
+          !taskRow.value.available_actions.includes("cancel_queue") || !taskId.startsWith("task-"))
+        throw new Hmc1ProtocolError("STALE_TARGET","Task no longer queued");
+      // Resolve from the authorized projection, whose stable ID encodes the
+      // native run. The public queued shape itself has no run_id.
+      const id=taskRow.value.task_id.slice(5);
+      const run=await this.hyperbot.getRun(id);
+      const fresh=this.gateway.store.getObject<Task>(session.accountId,"task",taskId);
+      if (run.id!==id || run.botId!==taskRow.value.bee_id || run.state!=="queued" || fresh?.revision!==taskRow.revision)
+        throw new Hmc1ProtocolError("STALE_TARGET","Task already started");
+      const stopped=await this.hyperbot.cancelRun(id,run.attempt,true).catch((e:unknown)=>{
+        if(e instanceof Error && e.message.includes("(409)")) throw new Hmc1ProtocolError("STALE_TARGET","Attempt changed");
+        throw e;
+      });
+      if(stopped.id!==id || stopped.state!=="cancelled")
+        throw new Hmc1ProtocolError("STALE_TARGET","Task already started");
+      const receipt:Receipt={operation_id:opId,method:"task.control",status:"accepted",effect:{kind:"task",task_id:taskId}};
+      this.gateway.store.saveOperationReceipt(session.accountId,receipt);
+      return receipt;
+    }
     if (!isValidId(params.run_id)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "run_id is required for stop/steer");
     }
@@ -973,19 +1019,24 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "steer requires non-empty text");
     }
     const rec = [...this.requests.values()].find((r) => r.run_id === runId && r.account_id === session.accountId);
-    await this.hyperbot.steerRun(runId, {
+    const native=await this.hyperbot.steerRun(runId, {
       text: params.text,
       expectedAttempt: rec?.attempt ?? 1,
       idempotencyKey: opId,
     });
+    const matched=native.runId===runId && native.attempt===(rec?.attempt??1) && isValidId(native.id);
     const receipt: Receipt = {
       operation_id: opId,
       method: "task.control",
       status: "accepted",
       effect: { kind: "task", task_id: taskId },
-      progress: { phase: "applied", original_run_id: runId },
+      progress: {phase:matched && native.status==="received"?"applied":matched && native.status==="not_received"?"unapplied":"pending_apply",original_run_id:runId},
     };
-    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    this.gateway.store.transaction(()=>{
+      if (native.runId===runId && isValidId(native.id) && typeof native.attempt==="number")
+        this.gateway.store.linkSteering(session.accountId,opId,runId,native.attempt,native.id);
+      this.gateway.store.saveOperationReceipt(session.accountId,receipt);
+    });
     return receipt;
   }
 

@@ -254,8 +254,12 @@ export class Hmc1Gateway {
     return result;
   }
 
-  private handleOperationGet(params: Record<string, unknown>, session: Hmc1Session) {
+  reconcileControl?: (account:string,op:string)=>Promise<void>;
+  private async handleOperationGet(params: Record<string, unknown>, session: Hmc1Session) {
     const { operation_id } = validateOperationGetParams(params);
+    const old=this.store.getOperation(session.accountId,operation_id);
+    if(old?.status==="accepted" && old.progress?.phase==="pending_apply")
+      await this.reconcileControl?.(session.accountId,operation_id);
     const receipt = this.store.getOperation(session.accountId, operation_id);
     if (!receipt) {
       throw new Hmc1ProtocolError("NOT_FOUND", `Operation ${operation_id} not found`);
