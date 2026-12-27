@@ -10,6 +10,7 @@ import type { Context, FileRef, Message, Reply, Task } from "./types.js";
 
 // Only Hyperbot creates work. Project public group messages, never coordination notes or run.output.
 export class GroupObserver {
+  onDelivery?: (account: string, message: Message) => void;
   private closed = false;
   private previews = new Map<string, { revision: number; seq: number; growing: boolean }>();
   private active = new Map<string, Promise<void>>();
@@ -209,6 +210,7 @@ export class GroupObserver {
             : { author_bee_id: m.authorId, task_id: "task-" + m.runId }),
         };
         store.upsertObject(a, "message", m.id, msg);
+        this.onDelivery?.(a,msg);
         if (!direct || (terminal && !others.length && outcome === "completed")) notifyReply(store, a, msg);
         if (!direct)
           this.directory.add(

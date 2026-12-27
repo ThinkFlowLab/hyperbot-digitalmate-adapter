@@ -12,7 +12,7 @@ const ref = (text: string) => createHash("sha256").update(text, "utf8").digest("
 function boundary(bytes: Buffer, offset: number) {
   return offset === bytes.length || (bytes[offset]! & 0xc0) !== 0x80;
 }
-function endOfPage(bytes: Buffer, offset: number, budget: number) {
+export function endOfPage(bytes: Buffer, offset: number, budget: number) {
   let end = Math.min(bytes.length, offset + budget);
   while (end > offset && !boundary(bytes,end)) end--;
   return end;
