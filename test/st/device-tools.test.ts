@@ -49,3 +49,37 @@ test("mobile reads bind the originating live session, authorize delegation and c
   assert.deepEqual(await tools.read(calendar),unavailable);
   assert.equal(commands.length,2);
 });
+
+test("calendar read sends UTC instants and coalesces equivalent local and UTC calls", async t => {
+  const x = fixture(), phone = session();
+  const bridge = new DeviceBridge(x.gateway), tools = new DeviceTools(x.client, bridge);
+  t.after(() => { bridge.close(); x.close(); });
+  x.client.getRun = async id => ({id, groupId:"room", botId:"home", state:"running"});
+  tools.bind("root", {session:phone, bot:"home", group:"room", source:"message"});
+  const commands: Record<string,unknown>[] = [];
+  x.gateway.emitEvent = (_, event, data) => {
+    assert.equal(event, "device.request");
+    commands.push(data);
+    void x.gateway.dispatch("device.result", {command_id:data.command_id,
+      receipt_token:data.receipt_token, status:"permission_denied"}, phone);
+  };
+  const denied = {status:"permission_denied"};
+  const local = {start:"2026-03-08T00:00:00-05:00", end:"2026-03-09T00:00:00-04:00"};
+  const utc = {start:"2026-03-08T05:00:00.000Z", end:"2026-03-09T04:00:00.000Z"};
+  const read = (args:typeof dates, callId="d") => tools.read({...calendar, args, callId});
+  assert.deepEqual(await read(local), denied);
+  assert.deepEqual([commands[0]?.start, commands[0]?.end], [utc.start, utc.end]);
+  assert.deepEqual(await read(utc), denied);
+  assert.deepEqual(await read({...utc,end:"2026-03-09T04:01:00Z"}), {status:"unavailable"});
+  assert.equal(commands.length, 1);
+  assert.deepEqual(await read({start:"2027-01-01T00:00:00+08:00", end:"2027-02-01T00:00:00+08:00"},"month"), denied);
+  assert.deepEqual([commands[1]?.start,commands[1]?.end],
+    ["2026-12-31T16:00:00.000Z","2027-01-31T16:00:00.000Z"]);
+  for (const [i,args] of [
+    {start:"2026-02-30T12:00:00Z",end:"2026-03-03T11:00:00Z"},
+    {start:"2026-03-08T00:00:00",end:local.end},
+    {start:local.end,end:local.start},
+    {start:"2026-03-01T00:00:00Z",end:"2026-04-01T00:00:00.001Z"},
+  ].entries()) assert.deepEqual(await read(args,"invalid"+i), {status:"unavailable"});
+  assert.equal(commands.length, 2);
+});

@@ -92,6 +92,8 @@ This runs the real worker against a local model fixture. It checks correction of
 
 ### Long answers
 
+Calendar reads require an explicit time zone. The adapter converts each boundary to UTC before dispatch and retry matching. Intervals are half-open and may span up to 31 elapsed days. Access still depends on the originating phone and its permissions.
+
 Home and direct Bot streams skip live drafts over 32,768 UTF-8 bytes. A skipped snapshot advances the observed upstream revision without emitting a blank frame or consuming a mobile sequence number. A later replacement that fits can resume streaming.
 
 `message_detail` supports the proposed Home answer budget. For Bot messages over 32,768 UTF-8 bytes, `state.sync` and `message.list` return the same bounded preview, notice, and full-body SHA-256 `text_ref`. The current mobile account may page the original answer with `message.detail` using the message ID, reference, and returned decimal byte offsets. Clearing the message or replacing its text invalidates the old read. Context reset alone preserves visible history.

@@ -8,15 +8,29 @@ import { isPlainObject,isValidId,hashPayload } from "./validation.js";
 
 type Origin={session:Hmc1Session;source:string;bot:string;group?:string;conversation?:string;expires:number};
 const unavailable={status:"unavailable"};
-function instant(s:unknown):s is string {
-  return typeof s==="string" && s.length<=40 && /^\d{4}-\d\d-\d\dT.+(Z|[+-]\d\d:\d\d)$/.test(s) && Number.isFinite(Date.parse(s));
+// The model can use a numeric offset. HM-C1 validates a UTC instant before
+// consulting the OS calendar. Never interpret a floating time on the server.
+function instant(value: unknown): Date | undefined {
+  if (typeof value !== "string" || value.length > 40 || value[10] !== "T") return;
+  const zone = value.endsWith("Z") ? 1 : 6;
+  if (zone === 6 && ((value.at(-6) !== "+" && value.at(-6) !== "-") || value.at(-3) !== ":")) return;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime()) || parsed.getUTCFullYear() < 0 || parsed.getUTCFullYear() > 9999) return;
+  // Date accepts some nonexistent dates by rolling into the next month.
+  // Validate the wall clock separately so genuine UTC day changes survive.
+  const local = value.slice(0, -zone);
+  const wall = new Date(local + "Z");
+  if (!Number.isFinite(wall.getTime()) || wall.toISOString().slice(0, 10) !== local.slice(0, 10)) return;
+  return parsed;
 }
 function command(name:string,args:Record<string,unknown>,source_message_id:string):DeviceCommandInput|undefined {
   if(name==="read_device_city" && !Object.keys(args).length) return {kind:"city.read",source_message_id};
-  const {start,end}=args;
-  if(name==="read_device_calendar" && Object.keys(args).length===2 && instant(start) && instant(end) &&
-      Date.parse(start)<Date.parse(end) && Date.parse(end)-Date.parse(start)<=31*86400000)
-    return {kind:"calendar.read",start,end,source_message_id};
+  if (name !== "read_device_calendar" || Object.keys(args).length !== 2) return;
+  const start = instant(args.start), end = instant(args.end);
+  if (!start || !end) return;
+  const duration = end.getTime() - start.getTime();
+  if (duration <= 0 || duration > 31 * 86400000) return;
+  return {kind:"calendar.read",start:start.toISOString(),end:end.toISOString(),source_message_id};
 }
 
 // Return only fields in the negotiated read contract. Never send receipt
