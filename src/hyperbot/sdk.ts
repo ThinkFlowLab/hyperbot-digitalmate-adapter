@@ -38,6 +38,9 @@ export interface RuntimeSdk {
     runs: Array<{ sourceMessageId: string; run: HyperbotRun }>;
   }>;
   getRun(id: string): Promise<HyperbotRun>;
+  executionEvents?(runId:string, cursor:number, signal:AbortSignal): AsyncIterable<{
+    runId:string; id:number; at:string; attempt:number; type:string; state?:string; callId?:string; executionId?:string;
+  }>;
   runEvents(
     filter: object,
     cursor: number,

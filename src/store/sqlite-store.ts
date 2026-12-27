@@ -62,6 +62,10 @@ export class AdapterStore {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS mobile_metrics (
+        account_id TEXT NOT NULL, trace_digest TEXT NOT NULL, content_digest TEXT NOT NULL,
+        measurements TEXT NOT NULL, PRIMARY KEY(account_id, trace_digest)
+      );
       CREATE TABLE IF NOT EXISTS account_meta (
         account_id TEXT PRIMARY KEY,
         revision INTEGER NOT NULL DEFAULT 0
@@ -165,6 +169,26 @@ export class AdapterStore {
 
   advanceFeed(account:string,feed:string,position:number) {
     this.db.prepare("INSERT INTO feed_positions VALUES(?,?,?) ON CONFLICT(account,feed) DO UPDATE SET position=max(position,excluded.position)").run(account,feed,position);
+  }
+
+  recordMetrics(account:string, rows:{id:string;digest:string;measurements:string}[]) {
+    return this.transaction(()=>{
+      let accepted=0;
+      const find=this.db.prepare("SELECT content_digest FROM mobile_metrics WHERE account_id=? AND trace_digest=?");
+      const add=this.db.prepare("INSERT INTO mobile_metrics VALUES(?,?,?,?)");
+      for (const row of rows) {
+        const previous=find.get(account,row.id);
+        if (previous) {
+          if (previous.content_digest!==row.digest) throw new Hmc1ProtocolError("CONFLICT","Diagnostic trace changed");
+          continue;
+        }
+        add.run(account,row.id,row.digest,row.measurements);
+        accepted++;
+      }
+      this.db.prepare(`DELETE FROM mobile_metrics WHERE rowid IN
+        (SELECT rowid FROM mobile_metrics WHERE account_id=? ORDER BY rowid DESC LIMIT -1 OFFSET 1000)`).run(account);
+      return accepted;
+    });
   }
 
   skillTarget(account: string) {

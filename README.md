@@ -93,3 +93,7 @@ This runs the real worker against a local model fixture. It checks correction of
 ### Long answers
 
 `message_detail` supports the proposed Home answer budget. For Bot messages over 32,768 UTF-8 bytes, `state.sync` and `message.list` return the same bounded preview, notice, and full-body SHA-256 `text_ref`. The current mobile account may page the original answer with `message.detail` using the message ID, reference, and returned decimal byte offsets. Clearing the message or replacing its text invalidates the old read. Context reset alone preserves visible history.
+
+### Mobile diagnostics
+
+Set `DIGITALMATE_DIAGNOSTICS=1` only for consenting deployments. The mobile app also controls submission for the signed-in account. Disabled by default. The local SQLite sink keeps the latest 1,000 distinct turn samples per account with numeric measurements, stream flags and deduplication digests. It never forwards samples. Within that window, retries are idempotent and changed samples with the same trace ID reject the entire batch. The trace reader requires a visible task and its exact native run. It returns partial timing spans when available. Model inputs, outputs, tool arguments and unobserved metrics are excluded.

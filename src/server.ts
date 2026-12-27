@@ -11,6 +11,7 @@ import {
 import { HyperbotUpstream } from "./hyperbot-process.js";
 import { AdapterStore } from "./store/sqlite-store.js";
 import { Hmc1Gateway } from "./hmc1/transport.js";
+import { registerDiagnostics } from "./hmc1/diagnostics.js";
 import { HyperbotClient } from "./hyperbot/client.js";
 import { BackgroundFeed } from "./hmc1/background.js";
 import { ConversationBridge } from "./hmc1/conversation-bridge.js";
@@ -140,6 +141,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       initialTools: config.hyperbot.initialTools,
       homeBinding: store,
     });
+  if (config.diagnostics) registerDiagnostics(gateway,hyperbotClient);
   const bridge = new ConversationBridge(gateway, hyperbotClient);
   const pushService = new PushService({
     workspaceDir: config.workspaceDir,

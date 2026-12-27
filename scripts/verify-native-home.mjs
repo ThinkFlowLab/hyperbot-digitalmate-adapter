@@ -73,7 +73,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     process.env.HYPERBOT_TEST_PYTHON, {cwd});
   const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), {HYPERBOT_PROFILE:"application"}, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
-  const config = loadConfig({DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
+  const config = loadConfig({DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
   let app, ws;
@@ -89,6 +89,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     await once(ws, "open");
     const opened = await rpc("session.open", {device_capabilities:[]});
     assert.ok(opened.features.includes("skills"));
+    assert.ok(opened.features.includes("diagnostics"));
     await rpc("state.sync");
   }
   const history = async target => (await rpc("message.list",target)).messages;
@@ -111,6 +112,12 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   };
   await start();
   const published = await send("first","bee",delivered);
+  const task = (await rpc("state.sync")).changes.find(x=>x.kind==="task" && x.value?.run_id)?.value;
+  assert.ok(task);
+  const trace = await rpc("diagnostic.trace",{task_id:task.task_id,run_id:task.run_id});
+  assert.equal(trace.status,"partial");
+  assert.ok(trace.spans.length);
+  assert.ok(!JSON.stringify(trace).includes(delivered));
   const catalog = (await rpc("skill.list", {})).skills;
   const doc = catalog.find(s => s.skill_id === "docx");
   assert.ok(doc?.version);
