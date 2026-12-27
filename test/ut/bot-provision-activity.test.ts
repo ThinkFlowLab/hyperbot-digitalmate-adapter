@@ -234,3 +234,23 @@ test("retire only unedited automatic factory policies once, preserving permissio
     assert.equal(writes, Number(changed));
   }
 });
+
+test("private learning requires explicit opt-in and never changes an existing Home", async () => {
+  for (const value of [undefined, "0", "true", "1"]) {
+    const {hyperbot} = loadConfig({DIGITALMATE_INITIAL_PERSONAL_CAPTURE:value});
+    const bots: {id:string; name:string}[] = [];
+    let writes = 0;
+    const client = () => new HyperbotClient({...hyperbot, fetchImpl:async (_url, init) => {
+      if (init?.method === "GET") return Response.json(bots);
+      assert.equal(init?.method,"POST");
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.personalCapture, value === "1" ? true : undefined);
+      writes++;
+      bots.push({id:"owned",name:body.name});
+      return Response.json(bots[0]);
+    }});
+    assert.equal(await client().resolveBotId(),"owned");
+    assert.equal(await client().resolveBotId(),"owned");
+    assert.equal(writes,1);
+  }
+});

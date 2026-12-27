@@ -23,6 +23,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     description: "Independent check", capabilities: ["verification"], required_tools:["ask_user"] };
   const alpha = randomUUID(), beta = randomUUID();
   const note = randomUUID(), secret = randomUUID(), delivered = randomUUID();
+  const decision = "Our weekly review will always be on Tuesday.";
   let action, id, first, corrected = 0, peerCalls = 0;
   const observations = [];
   // Model decisions are deterministic. Only a response from the real read tool can reveal the nonce.
@@ -33,10 +34,17 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
       {id: randomUUID(), model: "mobile"});
     const call = (name, args) => respond(null, {tool_calls:[{type:"function", id:randomUUID(),
       function:{name, arguments:JSON.stringify(args)}}]});
+    if (system.includes("Determine whether the owner")) return respond("{}");
+    if (system.includes("standing decisions")) {
+      const statements = JSON.parse(messages.findLast(m => m.role === "user").content);
+      return respond(JSON.stringify({labels:statements.map(x => x === decision ? "RULE" : "SKIP")}));
+    }
+    if (system.includes("Verify group memory")) return respond('{"approved":true}');
     if (system.includes("Write a brief opening line")) return respond("");
     if (system.includes('"decision":"ignore|respond|intervene"')) {
       return respond(JSON.stringify({decision:"respond", effort:"quick", reason:"assigned"}));
     }
+    if (action === decision) return respond("acknowledged");
     const prompt = JSON.stringify(messages);
     if (system.includes(role.instructions)) {
       if (prompt.includes(note)) {
@@ -85,7 +93,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
       return call("read_bot_reply", {project:alpha, bot_id:id});
     }
     if (action === "reset") {
-      return respond(body.tools?.some(t => t.function.name === "read_bot_reply") || prompt.includes(secret)
+      return respond(body.tools?.some(t => t.function.name === "read_bot_reply") || prompt.includes(secret) || prompt.includes(decision)
         ? "unexpected access" : "fresh");
     }
     if (feedback) {
@@ -102,9 +110,11 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     process.env.HYPERBOT_TEST_PYTHON, {cwd});
   const profile=mobileProfile({HYPERBOT_SDK_PATH:join(cwd,"packages/sdk")});
   t.after(profile.close);
-  const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), profile.env, {cwd});
+  const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), { ...profile.env,
+    HYPERBOT_SCOPED_GROUP_MEMORY:"1", DEEPSEEK_API_KEY:"", DIGITALMATE_DEEPSEEK_SEARCH_API_KEY:randomUUID() }, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
-  const config = loadConfig({...profile.env,DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf,read_device_city,read_device_calendar", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
+  const config = loadConfig({...profile.env,DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_PERSONAL_CAPTURE:"1",
+    DIGITALMATE_INITIAL_TOOLS:"web_search,fetch_webpage,generate_pptx,ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf,read_device_city,read_device_calendar", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
   let app, ws;
@@ -114,6 +124,17 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   };
   t.after(stop);
   const rpc = (method, params) => mobileRpc(ws, method, params);
+  async function snapshot() {
+    const changes = [];
+    let cursor;
+    for (;;) {
+      const page = await rpc("state.sync", {cursor});
+      changes.push(...page.changes);
+      if (!page.has_more) return changes;
+      assert.ok(page.cursor && page.cursor !== cursor);
+      cursor = page.cursor;
+    }
+  }
   async function start() {
     app = await createAdapterServer({config}).start();
     ws = new WebSocket("ws://127.0.0.1:" + app.port + "/digitalmate/ws");
@@ -136,7 +157,8 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     assert.ok(opened.features.includes("diagnostics"));
     await rpc("state.sync");
   }
-  const history = async target => (await rpc("message.list",target)).messages;
+  // This scenario spans more than the default 30-message page.
+  const history = async target => (await rpc("message.list",{limit:100,...target})).messages;
   const send = async (step, author, expected, target = {}) => {
     action = step;
     const before = (await history(target)).length;
@@ -156,12 +178,19 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   };
   await start();
   const published = await send("first","bee",delivered);
-  const task = (await rpc("state.sync")).changes.find(x=>x.kind==="task" && x.value?.run_id)?.value;
+  const task = (await snapshot()).find(x=>x.kind==="task" && x.value?.run_id)?.value;
   assert.ok(task);
   const trace = await rpc("diagnostic.trace",{task_id:task.task_id,run_id:task.run_id});
   assert.equal(trace.status,"partial");
   assert.ok(trace.spans.length);
   assert.ok(!JSON.stringify(trace).includes(delivered));
+  const home = (await client.listBots()).find(bot => bot.name === "Hyperbot");
+  assert.ok(home);
+  // Home joins an automatic team. Its group policy and private policy are distinct.
+  assert.deepEqual(await client.memoryCapture(home.id), {enabled:false, groupEnabled:true});
+  const granted = (await client.listBotTools(home.id)).filter(t => t.enabled).map(t => t.name);
+  for (const name of ["web_search", "fetch_webpage", "generate_pptx"])
+    assert.ok(granted.includes(name), name);
   const catalog = (await rpc("skill.list", {})).skills;
   const doc = catalog.find(s => s.skill_id === "docx");
   assert.ok(doc?.version);
@@ -193,14 +222,21 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   await start();
   assert.deepEqual(await history(target),[]);
   assert.deepEqual(await activity(),publicEvents);
-  assert.ok(!JSON.stringify(await rpc("state.sync")).includes(secret));
+  assert.ok(!JSON.stringify(await snapshot()).includes(secret));
   await send("direct","bee","direct",target);
   assert.ok(!observations.at(-1).includes(secret));
   await send("read","beebou",secret);
   assert.equal(peerCalls,1);
   assert.deepEqual(await history(target).then(ms => ms.map(m => m.text)),["direct","direct"]);
+  const [room] = await client.listGroups({botId:home.id});
+  await send(decision,"beebou","acknowledged");
+  for (let i=0; i<100 && !(await client.listGroupDecisions(room.id)).length; i++) await sleep(75);
+  assert.deepEqual((await client.listGroupDecisions(room.id)).map(n=>n.text),[decision]);
   await rpc("context.reset",{operation_id:randomUUID(),expected_generation:1});
   await send("reset","beebou","fresh");
+  const other = (await client.listGroups({botId:home.id})).find(x => x.id !== room.id);
+  assert.ok(other);
+  assert.deepEqual(await client.listGroupDecisions(other.id),[]);
   // Re-admission restores the identity, without granting access to the prior Home.
   assert.equal((await send("rejoin","bee","rejoin")).author_bee_id,id);
   assert.ok(!observations.at(-1).includes(delivered));
@@ -215,7 +251,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     await rpc("message.send",{text:"create "+kind,operation_id:randomUUID()});
     let answered = false, file;
     for (let i=0; i<160; i++) {
-      const changes = (await rpc("state.sync")).changes;
+      const changes = (await snapshot());
       const ask = changes.find(c=>c.kind==="interaction" && c.value?.status==="open");
       if (ask && !answered) {
         const answer = {interaction_id:ask.value.interaction_id,expected_revision:ask.revision,
@@ -248,7 +284,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     assert.equal(raw.length,info.size_bytes);
     assert.equal(createHash("sha256").update(raw).digest("hex"),hash);
     if (kind==="report") {
-      const row=(await rpc("state.sync")).changes.find(x=>x.kind==="report");
+      const row=(await snapshot()).find(x=>x.kind==="report");
       assert.equal(row.value.status,"awaiting_confirmation");
       const query={report_id:row.value.report_id};
       const draft=await rpc("report.get",query);
@@ -276,7 +312,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   const original=await rpc("message.send",{...target,operation_id:randomUUID(),text:"initial review"});
   async function waitTask(predicate) {
     for(let i=0;i<100;i++) {
-      const tasks=(await rpc("state.sync")).changes.filter(x=>x.kind==="task" && x.value);
+      const tasks=(await snapshot()).filter(x=>x.kind==="task" && x.value);
       const row=tasks.find(x=>predicate(x.value));
       if(row) return row;
       await sleep(90);
@@ -304,7 +340,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   assert.notEqual(ack.progress.successor_run_id,active.run_id);
   let choice;
   for(let i=0;i<80 && !choice;i++) {
-    choice=(await rpc("state.sync")).changes.find(x=>x.kind==="interaction" &&
+    choice=(await snapshot()).find(x=>x.kind==="interaction" &&
       x.value?.task_id===active.task_id && x.value.status==="open" && x.value.kind==="choice");
     if(!choice) await sleep(100);
   }

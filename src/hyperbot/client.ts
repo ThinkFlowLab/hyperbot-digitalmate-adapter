@@ -82,6 +82,7 @@ export interface HyperbotClientOptions {
   apiToken?: string;
   homeBinding?: HomeBinding;
   initialTools?: string[];
+  initialPersonalCapture?: boolean;
   fetchImpl?: typeof fetch;
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
@@ -125,6 +126,7 @@ export class HyperbotClient {
 
   constructor(options: HyperbotClientOptions) {
     this.homeBinding = options.homeBinding;
+    this.initialPersonalCapture = options.initialPersonalCapture === true;
     this.initialTools = options.initialTools ?? ["get_utc_time", "ask_user", "save_text_artifact"];
     this.apiUrl = options.apiUrl.replace(/\/+$/, "");
     this.apiToken = options.apiToken;
@@ -165,6 +167,7 @@ export class HyperbotClient {
   }
 
   private readonly homeBinding?: HomeBinding;
+  private readonly initialPersonalCapture: boolean;
   private readonly initialTools: string[];
   private resolving?: Promise<string>;
 
@@ -205,6 +208,7 @@ export class HyperbotClient {
       home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
         name: "Hyperbot",
         enabledTools: this.initialTools,
+        ...(this.initialPersonalCapture && { personalCapture: true }),
       }, {"idempotency-key":"digitalmate-home-v2"});
     } else if (home.name === "Hyperbot" && home.profileVersion === 1 &&
                retiredAutomaticPrompts.has(home.instructions ?? "") && await this.automaticTeams()) {

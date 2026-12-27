@@ -125,3 +125,11 @@ The managed child uses an ephemeral private Unix socket. The adapter verifies th
 New, explicitly addressed Bot conversations with a verified run and conversation ID can offer `preempt` and `retry`. Use the actions from the current task projection. Preemption checks the original run and attempt, reserves a successor before cancellation and waits for a terminal execution. Retry checks the revision of a failed or stopped task, reuses its source, quote and uploaded artifact references, and assigns a new execution to the same task. The original reply remains terminal.
 
 Poll `operation.get` for progress. A reservation survives restart. Reconciliation reuses the same dispatch key when an acknowledgement is lost. A revoked or changed target fails closed. Group handoffs, background work, legacy Home and previous context generations cannot use this direct conversation path.
+
+### Mobile search and private learning
+
+With the managed mobile extension, the dedicated `DIGITALMATE_DEEPSEEK_SEARCH_API_KEY` selects Hyperbot's native DeepSeek Search API provider. The key stays in the server environment. A chat credential does not enable search. Include `web_search` in `DIGITALMATE_INITIAL_TOOLS` only with a configured provider. Grant `fetch_webpage` independently to read public pages. Document tools use `generate_docx`, `generate_xlsx`, `generate_pptx` and `generate_pdf`.
+
+On a dedicated deployment with the owner's consent, set `DIGITALMATE_INITIAL_PERSONAL_CAPTURE=1` to opt a newly created Home Bot into private learning. Omission preserves inherited policy. Existing Bots retain their memory settings and grants. Owner exclusions still apply. Use the Hyperbot SDK to manage an existing Bot.
+
+Automatic Home is a group. Set `HYPERBOT_SCOPED_GROUP_MEMORY=1` on Hyperbot to learn standing decisions within each group. A Bot that joins a group no longer qualifies for automatic private learning by default. Check `groupEnabled` separately from `enabled` in the capture status. The server rechecks membership and exclusions and keeps these decisions in the originating group.

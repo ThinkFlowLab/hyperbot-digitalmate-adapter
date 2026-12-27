@@ -32,6 +32,7 @@ export interface AdapterConfig {
     apiToken: string | undefined;
     sdkPath?: string;
     initialTools?: string[];
+    initialPersonalCapture?: boolean;
     healthPath: string;
     startCommand: string | undefined;
     readyTimeoutMs: number;
@@ -159,6 +160,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
       apiUrl: hyperbotApiUrl,
       apiToken: hyperbotApiToken,
       sdkPath: env.HYPERBOT_SDK_PATH?.trim() || undefined,
+      initialPersonalCapture: env.DIGITALMATE_INITIAL_PERSONAL_CAPTURE?.trim() === "1",
       initialTools: env.DIGITALMATE_INITIAL_TOOLS?.split(",").map(s => s.trim()).filter(Boolean),
       healthPath: hyperbotHealthPath,
       startCommand: hyperbotStartCommand,
