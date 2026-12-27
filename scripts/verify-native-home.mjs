@@ -12,7 +12,7 @@ import WebSocket from "ws";
 import { createAdapterServer } from "../dist/src/server.js";
 import { loadConfig } from "../dist/src/config.js";
 
-test("native Home distinguishes public delivery, direct chat and private Bot messages", {timeout: 90000}, async t => {
+test("native Home uses a private coordinator, isolated project consultations and independent direct chat", {timeout: 90000}, async t => {
   assert.ok(process.env.HYPERBOT_TEST_ROOT, "Set HYPERBOT_TEST_ROOT to a built Hyperbot checkout");
   const cwd = resolve(process.env.HYPERBOT_TEST_ROOT);
   const load = path => import(pathToFileURL(join(cwd, path)).href);
@@ -24,7 +24,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   const alpha = randomUUID(), beta = randomUUID();
   const note = randomUUID(), secret = randomUUID(), delivered = randomUUID();
   const decision = "Our weekly review will always be on Tuesday.";
-  let action, id, first, corrected = 0, peerCalls = 0;
+  let action, id, peerCalls = 0;
   const observations = [];
   // Model decisions are deterministic. Only a response from the real read tool can reveal the nonce.
   const model = await startFakeModel(t, (body, res) => {
@@ -34,20 +34,17 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
       {id: randomUUID(), model: "mobile"});
     const call = (name, args) => respond(null, {tool_calls:[{type:"function", id:randomUUID(),
       function:{name, arguments:JSON.stringify(args)}}]});
+    if (!body.tools?.length && messages.at(-1)?.content?.startsWith("# Role")) return respond("[]");
     if (system.includes("Determine whether the owner")) return respond("{}");
-    if (system.includes("standing decisions")) {
+    if (system.includes("long-term personal memory")) {
       const statements = JSON.parse(messages.findLast(m => m.role === "user").content);
-      return respond(JSON.stringify({labels:statements.map(x => x === decision ? "RULE" : "SKIP")}));
+      return respond(JSON.stringify({labels:statements.map(() => "SKIP")}));
     }
-    if (system.includes("Verify group memory")) return respond('{"approved":true}');
     if (system.includes("Write a brief opening line")) return respond("");
-    if (system.includes('"decision":"ignore|respond|intervene"')) {
-      return respond(JSON.stringify({decision:"respond", effort:"quick", reason:"assigned"}));
-    }
     if (action === decision) return respond("acknowledged");
     const prompt = JSON.stringify(messages);
     if (system.includes(role.instructions)) {
-      if (prompt.includes(note)) {
+      if (messages.at(-1).content.includes(note)) {
         peerCalls++;
         return respond(secret);
       }
@@ -62,7 +59,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     const feedback = result.role === "tool" ? result.content : "";
     if (action === "Open 工作.pdf") {
       if (feedback) return respond(feedback.includes(alpha)?"read original":"missing content");
-      const refs = JSON.parse(messages.at(-1).content).conversation_uploads;
+      const refs = JSON.parse(messages.at(-1).content).conversation_uploads?.filter(f=>f.name==="工作.pdf");
       if (refs?.length!==1 || refs[0].name!=="工作.pdf") return respond("missing reference");
       return call("read_artifact",{artifact_id:refs[0].id});
     }
@@ -93,16 +90,13 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
       return call("read_bot_reply", {project:alpha, bot_id:id});
     }
     if (action === "reset") {
-      return respond(body.tools?.some(t => t.function.name === "read_bot_reply") || prompt.includes(secret) || prompt.includes(decision)
+      return respond(prompt.includes(secret) || prompt.includes(decision)
         ? "unexpected access" : "fresh");
     }
-    if (feedback) {
-      if (action !== "switch" || !feedback.includes("No handoff")) return respond("unexpected rejection");
-      corrected++;
-    }
-    return call("delegate", {bot_id: id ?? "new", ...(!id && {role}), artifact_ids:[],
-      project: action === "switch" ? beta : alpha, instruction: "Review " + action, summary:"Check",
-      ...(["switch", "resume"].includes(action) && !feedback && {resume_from:first})});
+    if (feedback) return respond(JSON.parse(feedback).reply ?? "missing");
+    assert.ok(!body.tools?.some(t => t.function.name === "delegate"));
+    return call("send_bot_message", {bot_id: id ?? "new", ...(!id && {role}), artifact_ids:[],
+      project: action === "switch" ? beta : alpha, message: "Review " + action});
   });
   const dir = await testDirectory(t, "native-hmc1-");
   const tokens = {api:randomUUID(), worker:randomUUID()};
@@ -111,7 +105,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   const profile=mobileProfile({HYPERBOT_SDK_PATH:join(cwd,"packages/sdk")});
   t.after(profile.close);
   const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), { ...profile.env,
-    HYPERBOT_SCOPED_GROUP_MEMORY:"1", DEEPSEEK_API_KEY:"", DIGITALMATE_DEEPSEEK_SEARCH_API_KEY:randomUUID() }, {cwd});
+    HYPERBOT_PRIVATE_SPECIALISTS:"1", DEEPSEEK_API_KEY:"", DIGITALMATE_DEEPSEEK_SEARCH_API_KEY:randomUUID() }, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
   const config = loadConfig({...profile.env,DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_PERSONAL_CAPTURE:"1",
     DIGITALMATE_INITIAL_TOOLS:"web_search,fetch_webpage,generate_pptx,ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf,read_device_city,read_device_calendar", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
@@ -177,7 +171,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     assert.fail("Missing reply for " + step);
   };
   await start();
-  const published = await send("first","bee",delivered);
+  await send("first","beebou",delivered);
   const task = (await snapshot()).find(x=>x.kind==="task" && x.value?.run_id)?.value;
   assert.ok(task);
   const trace = await rpc("diagnostic.trace",{task_id:task.task_id,run_id:task.run_id});
@@ -186,8 +180,8 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   assert.ok(!JSON.stringify(trace).includes(delivered));
   const home = (await client.listBots()).find(bot => bot.name === "Hyperbot");
   assert.ok(home);
-  // Home joins an automatic team. Its group policy and private policy are distinct.
-  assert.deepEqual(await client.memoryCapture(home.id), {enabled:false, groupEnabled:true});
+  assert.ok((await client.memoryCapture(home.id)).enabled);
+  assert.ok(!(await client.capabilities()).features.includes("group-chat"));
   const granted = (await client.listBotTools(home.id)).filter(t => t.enabled).map(t => t.name);
   for (const name of ["web_search", "fetch_webpage", "generate_pptx"])
     assert.ok(granted.includes(name), name);
@@ -196,27 +190,34 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   assert.ok(doc?.version);
   assert.deepEqual(Object.keys(doc).sort(), ["capabilities","skill_id","title","version"]);
   assert.ok(!catalog.some(s => s.skill_id === "xlsx"));
-  first = published.message_id;
-  id = published.author_bee_id;
-  assert.ok(first && id);
+  id = (await client.listBots()).find(b=>b.id!==home.id)?.id;
+  assert.ok(id);
   const target = {bee_id:id};
-  assert.equal((await send("switch","bee","switch")).author_bee_id,id);
-  assert.equal(corrected,1);
-  assert.equal((await send("resume","bee","resume")).author_bee_id,id);
+  await send("switch","beebou","switch");
+  await send("resume","beebou","resume");
   assert.equal(observations.length,3);
   assert.ok(!observations[1].includes(delivered));
   assert.ok(observations[2].includes(delivered));
   const activity = async () => (await rpc("activity.list",target)).items;
-  const publicEvents = await activity();
-  assert.equal(publicEvents.filter(x => x.kind === "dispatch").length,3);
-  assert.equal(publicEvents.filter(x => x.kind === "report").length,3);
+  const events = async count => {
+    for(let i=0;i<80;i++) {
+      const rows=await activity();
+      if(rows.length===count) return rows;
+      await sleep(75);
+    }
+    assert.fail(JSON.stringify(await activity()));
+  };
+  const initial = await events(6);
+  assert.equal(initial.filter(x => x.kind === "dispatch").length,3);
+  assert.equal(initial.filter(x => x.kind === "report").length,3);
   await send("send","beebou","submitted");
+  const publicEvents = await events(8);
   const chats = await client.listConversations(id);
-  assert.equal(chats.length,1);
-  const {runs} = await client.conversationChat(chats[0].id);
-  assert.equal(runs.length,1);
-  const [{run}] = runs;
-  assert.equal((await client.waitForRun(run.id, undefined, t.signal)).output,secret);
+  assert.equal(chats.length,2);
+  const runs = (await Promise.all(chats.map(c=>client.conversationChat(c.id)))).flatMap(c=>c.runs);
+  assert.equal(runs.length,4);
+  assert.ok(runs.every(x=>!x.run.groupId));
+  assert.ok(runs.some(x=>x.run.output===secret));
   assert.equal(peerCalls,1);
   await stop();
   await start();
@@ -228,19 +229,13 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   await send("read","beebou",secret);
   assert.equal(peerCalls,1);
   assert.deepEqual(await history(target).then(ms => ms.map(m => m.text)),["direct","direct"]);
-  const [room] = await client.listGroups({botId:home.id});
   await send(decision,"beebou","acknowledged");
-  for (let i=0; i<100 && !(await client.listGroupDecisions(room.id)).length; i++) await sleep(75);
-  assert.deepEqual((await client.listGroupDecisions(room.id)).map(n=>n.text),[decision]);
   await rpc("context.reset",{operation_id:randomUUID(),expected_generation:1});
   await send("reset","beebou","fresh");
-  const other = (await client.listGroups({botId:home.id})).find(x => x.id !== room.id);
-  assert.ok(other);
-  assert.deepEqual(await client.listGroupDecisions(other.id),[]);
-  // Re-admission restores the identity, without granting access to the prior Home.
-  assert.equal((await send("rejoin","bee","rejoin")).author_bee_id,id);
-  assert.ok(!observations.at(-1).includes(delivered));
   await send("old","beebou","isolated");
+  await send("rejoin","beebou","rejoin");
+  assert.ok(!observations.at(-1).includes(delivered));
+  await client.setBotTool(id,"ask_user",true);
   assert.equal((await client.listBots()).length,2);
   await send("city","beebou","located");
   await send("calendar","beebou","denied");

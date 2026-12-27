@@ -25,9 +25,9 @@ export function registerSkills(gateway: Hmc1Gateway, upstream: HyperbotClient) {
       const current = () => gateway.store.skillTarget(session.accountId);
       const target = current();
       if (!target) throw new Error("Home not bound");
-      const catalog = await upstream.listSkills(target.bot, target.chat, target.team);
+      const catalog = await upstream.listSkills(target.bot, target.chat);
       const after = current();
-      if (!after || after.bot !== target.bot || after.chat !== target.chat || after.team !== target.team ||
+      if (!after || after.bot !== target.bot || after.chat !== target.chat ||
           after.generation !== target.generation) throw new Error("Home changed");
       return project(catalog);
     } catch {

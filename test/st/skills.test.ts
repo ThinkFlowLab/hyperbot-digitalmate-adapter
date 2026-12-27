@@ -12,10 +12,9 @@ test("skill discovery is read-only, scoped, deterministic and live", async t => 
   await a.send();
   a.terminal[0]!();
   const names = ["zeta","alpha"];
-  a.client.listSkills = async (bot,chat,team) => {
+  a.client.listSkills = async (bot,chat) => {
     assert.equal(bot,"default");
     assert.equal(chat,a.targets[0]);
-    assert.equal(team,false);
     return names.map(name => ({name,revision:"rev",description:"private",path:"hidden"}));
   };
   assert.deepEqual(await read(),{skills:["alpha","zeta"].map(name => ({

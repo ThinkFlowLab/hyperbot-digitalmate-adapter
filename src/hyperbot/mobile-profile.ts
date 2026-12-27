@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 // The child API and adapter share one private directory. No callback route is
 // mounted on the mobile-facing listener.
 export function mobileProfile(env:NodeJS.ProcessEnv) {
-  const base=env.HYPERBOT_PROFILE||"application";
+  const base=env.HYPERBOT_PROFILE||"personal";
   if (!["application","personal"].includes(base))
     throw Error("Mobile tool setup needs an application or personal profile");
   const dir=mkdtempSync(join(tmpdir(),"dm-tools-"));

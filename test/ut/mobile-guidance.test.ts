@@ -16,7 +16,7 @@ test("mobile instructions reflect only the active device and document offers",()
 });
 
 test("device prerequisites stay with the granted turn across delegation", () => {
-  const full = mobileGuidance(["delegate","read_device_city","read_device_calendar","save_text_artifact"])!.guidance;
+  const full = mobileGuidance(["send_bot_message","read_device_city","read_device_calendar","save_text_artifact"])!.guidance;
   const text = full.join(" ");
   assert.ok(text.includes("before any handoff"));
   assert.ok(text.includes("read_device_city"));
@@ -25,9 +25,9 @@ test("device prerequisites stay with the granted turn across delegation", () => 
   assert.ok(text.includes("do not forward"));
   assert.equal(full.length,4);
   assert.ok(full.every(item=>item.length<=600));
-  assert.equal(mobileGuidance(["delegate"]),undefined);
+  assert.equal(mobileGuidance(["send_bot_message"]),undefined);
   const direct = mobileGuidance(["read_device_city"])!.guidance.join(" ");
   assert.ok(!direct.includes("handoff") && !direct.includes("read_device_calendar"));
-  const calendar = mobileGuidance(["delegate","read_device_calendar"])!.guidance.join(" ");
+  const calendar = mobileGuidance(["send_bot_message","read_device_calendar"])!.guidance.join(" ");
   assert.ok(calendar.includes("before any handoff") && !calendar.includes("read_device_city"));
 });

@@ -206,12 +206,11 @@ export class InteractionBridge {
       if (row && (["stopped","failed","succeeded"].includes(row.value.status) ||
           row.value.run_id && row.value.run_id!==action.runId ||
           !binding && store.direct(accountId,taskId))) continue;
-      const turn=store.pendingTurns(accountId).find(t=>t.root===action.runId);
-      if(row?.deleted || (!row && !turn))continue;
-      if(action.botId && action.botId!==(row?.value.bee_id??turn?.home))continue;
-      const source=row?.value.source_message_id??turn!.source;
+      if(!row || row.deleted) continue;
+      if(action.botId && action.botId!==row.value.bee_id) continue;
+      const source=row.value.source_message_id;
       const message=store.getObject<Message>(accountId,"message",source);
-      if(message?.deleted || (!message && !row))continue;
+      if(message?.deleted)continue;
       const beeId=message?.value.bee_id ?? (row?.value.bee_id===store.homeBot()?undefined:row?.value.bee_id);
       const { card } = this.ingestAction(accountId, action,{sourceMessageId:source,beeId,taskId});
       cards.push(card);

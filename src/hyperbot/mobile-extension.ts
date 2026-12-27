@@ -48,7 +48,7 @@ export default {
       host.contribute(toolServices.registered,{
         implementation:{id:"mobile-tools",version:"1"},
         definitions:()=>providers,
-        available:(_name:string,s:Scope)=>!!(s.groupId||s.conversationId),
+        available:(_name:string,s:Scope)=>!!s.conversationId && !s.groupId,
         execute:invoke,
       });
       host.contribute(runHookServices.policies,(_scope:Scope,names:string[])=>mobileGuidance(names));

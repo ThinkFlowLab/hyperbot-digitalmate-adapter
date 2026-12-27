@@ -15,13 +15,11 @@ type Input = {
   mentionedBotIds?: string[];
 };
 export interface RuntimeSdk {
-  createAutomaticTeam?(name: string, homeBotId: string, key: string): Promise<{ id: string }>;
   createConversation(
     id: string,
     key?: string,
   ): Promise<{ id: string; botId: string }>;
   postMessage(id: string, input: Input, key: string): Promise<Dispatch>;
-  postGroupMessage(id: string, input: Input, key: string): Promise<Dispatch>;
   conversationChat(
     id: string,
     before?: string,
@@ -75,7 +73,6 @@ export async function connectSdk(
     "conversationChat",
     "createConversation",
     "postMessage",
-    "postGroupMessage",
     "getRun",
     "runEvents",
     "actionEvents",

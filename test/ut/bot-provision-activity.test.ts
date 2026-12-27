@@ -212,7 +212,7 @@ test("retire only unedited automatic factory policies once, preserving permissio
     [1, prior, "Hyperbot", true, true], [1, recent, "Hyperbot", true, true],
     [2, prior, "Hyperbot", true, false], [2, recent, "Hyperbot", true, false],
     [1, recent + " Custom", "Hyperbot", true, false], [1, recent, "Mine", true, false],
-    [1, recent, "Hyperbot", false, false],
+    [1, recent, "Hyperbot", false, true],
   ] as const) {
     const home = {name, id:"home", profileVersion:version, instructions};
     let writes = 0;
