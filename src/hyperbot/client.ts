@@ -401,18 +401,25 @@ export class HyperbotClient {
     return this.requestJson("POST", `/v1/actions/${encodeURIComponent(actionId)}/resolve`, body);
   }
 
+  async queuedSteering() {
+    try {
+      const flags=await this.requestJson<{features?:string[]}>("GET","/v1/capabilities");
+      return Array.isArray(flags.features) && flags.features.includes("queue-only-steering");
+    } catch {return false;}
+  }
+
   async steering(run:string,attempt:number):Promise<{id:string;runId:string;attempt:number;status:string}[]> {
     return this.requestJson("GET","/v1/runs/"+encodeURIComponent(run)+"/steering?attempt="+attempt);
   }
 
   async steerRun(
     runId: string,
-    input: { text: string; expectedAttempt: number; idempotencyKey: string },
+    input: { text: string; expectedAttempt: number; idempotencyKey: string; onlyIfQueued?:boolean },
   ): Promise<Record<string, unknown>> {
     return this.requestJson(
       "POST",
       `/v1/runs/${encodeURIComponent(runId)}/steering`,
-      { text: input.text, expectedAttempt: input.expectedAttempt },
+      { text: input.text, expectedAttempt: input.expectedAttempt, ...(input.onlyIfQueued && {onlyIfQueued:true}) },
       { "idempotency-key": input.idempotencyKey },
     );
   }

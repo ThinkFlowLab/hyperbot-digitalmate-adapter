@@ -301,6 +301,7 @@ export class ConversationBridge {
 
       if (team && (run.groupId !== conversationId || run.botId !== await this.hyperbot.resolveBotId() || !dispatched.message.id))
         throw new Error("Unexpected group dispatch");
+      const append=!team && run.state==="queued" && await this.hyperbot.queuedSteering();
       const replyMessageId = prefix + `msg-a-${run.id}`;
       const taskId = `task-${run.id}`;
       const nowIso = new Date().toISOString();
@@ -334,7 +335,7 @@ export class ConversationBridge {
           ...(run.state==="queued"?{}:{run_id:run.id}),
           source_message_id: userMessageId,
           status: run.state === "queued" ? "queued" : "running",
-          available_actions: run.state==="queued"?["cancel_queue"]:["steer", "stop"],
+          available_actions: run.state==="queued"?(append?["cancel_queue","append_queue"]:["cancel_queue"]):["steer", "stop"],
           files: fileRefs,
         };
         if (team) store.trackTurn({account:session.accountId,op:opId,groupId:conversationId,source:userMessageId,
@@ -951,7 +952,7 @@ export class ConversationBridge {
     }
     if (begin.kind === "replay") return begin.receipt;
 
-    if (action === "preempt" || action === "retry" || action === "append_queue") {
+    if (action === "preempt" || action === "retry") {
       const fault = {
         code: "UNSUPPORTED" as const,
         message: `task.control action "${action}" is not supported by Hyperbot upstream`,
@@ -971,20 +972,43 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("NOT_FOUND", `Task ${taskId} not found`);
     }
 
-    if (action==="cancel_queue") {
-      assertNoUnknownKeys(params,new Set(["operation_id","task_id","expected_revision","action"]),"cancel_queue");
+    if (action==="cancel_queue" || action==="append_queue") {
+      const append=action==="append_queue";
+      assertNoUnknownKeys(params,new Set(["operation_id","task_id","expected_revision","action",...(append?["text"]:[])]),action);
+      if (append && (typeof params.text!=="string"||!params.text.trim()||params.text.length>2000))
+        throw new Hmc1ProtocolError("INVALID_ARGUMENT","Invalid queue instruction");
       if (!Number.isSafeInteger(params.expected_revision)||Number(params.expected_revision)<1)
         throw new Hmc1ProtocolError("INVALID_ARGUMENT","Invalid task revision");
       if (taskRow.revision!==params.expected_revision || taskRow.value.status!=="queued" ||
-          !taskRow.value.available_actions.includes("cancel_queue") || !taskId.startsWith("task-"))
+          !taskRow.value.available_actions.includes(action) || !taskId.startsWith("task-"))
         throw new Hmc1ProtocolError("STALE_TARGET","Task no longer queued");
       // Resolve from the authorized projection, whose stable ID encodes the
       // native run. The public queued shape itself has no run_id.
       const id=taskRow.value.task_id.slice(5);
+      if (append && !(await this.hyperbot.queuedSteering()))
+        throw new Hmc1ProtocolError("UNSUPPORTED","Queue steering unavailable");
       const run=await this.hyperbot.getRun(id);
       const fresh=this.gateway.store.getObject<Task>(session.accountId,"task",taskId);
       if (run.id!==id || run.botId!==taskRow.value.bee_id || run.state!=="queued" || fresh?.revision!==taskRow.revision)
         throw new Hmc1ProtocolError("STALE_TARGET","Task already started");
+      if (append) {
+        const attempt=run.attempt??0;
+        const native=await this.hyperbot.steerRun(id,{text:params.text as string,expectedAttempt:attempt,
+          onlyIfQueued:true,idempotencyKey:opId}).catch((e:unknown)=>{
+          if(e instanceof Error && e.message.includes("(409)")) throw new Hmc1ProtocolError("STALE_TARGET","Queue changed");
+          throw e;
+        });
+        if (native.runId!==id || native.attempt!==attempt || !isValidId(native.id))
+          throw new Hmc1ProtocolError("UNAVAILABLE","Missing native steering receipt");
+        const nativeId=native.id;
+        const receipt:Receipt={operation_id:opId,method:"task.control",status:"accepted",effect:{kind:"task",task_id:taskId},
+          progress:{phase:"pending_apply",original_run_id:id}};
+        this.gateway.store.transaction(()=>{
+          this.gateway.store.linkSteering(session.accountId,opId,id,attempt,nativeId);
+          this.gateway.store.saveOperationReceipt(session.accountId,receipt);
+        });
+        return receipt;
+      }
       const stopped=await this.hyperbot.cancelRun(id,run.attempt,true).catch((e:unknown)=>{
         if(e instanceof Error && e.message.includes("(409)")) throw new Hmc1ProtocolError("STALE_TARGET","Attempt changed");
         throw e;
