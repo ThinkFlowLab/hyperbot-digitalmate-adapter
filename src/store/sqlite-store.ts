@@ -70,6 +70,11 @@ export class AdapterStore {
         version INTEGER NOT NULL, content TEXT NOT NULL,
         PRIMARY KEY(account_id, kind, document_id, version)
       );
+      CREATE TABLE IF NOT EXISTS device_receipts (
+        account_id TEXT NOT NULL, command_id TEXT NOT NULL,
+        token_digest TEXT NOT NULL, result_digest TEXT NOT NULL,
+        PRIMARY KEY(account_id, command_id)
+      );
       CREATE TABLE IF NOT EXISTS mobile_metrics (
         account_id TEXT NOT NULL, trace_digest TEXT NOT NULL, content_digest TEXT NOT NULL,
         measurements TEXT NOT NULL, PRIMARY KEY(account_id, trace_digest)
@@ -242,6 +247,23 @@ export class AdapterStore {
       ON p.account_id=b.account_id AND p.kind='context' AND p.object_id=b.target AND p.deleted=0
       AND json_extract(p.value_json,'$.generation')=b.generation
       WHERE b.account_id=? AND b.conversation_id=? AND b.bot_id=?`).get(account,conversation,bot)?.target as string|undefined;
+  }
+
+  // Only a live, validated command can create a receipt. A retry proves the
+  // same account, token and result, without retaining any device payload.
+  deviceReceipt(account:string, command:string, token:string, result:Record<string,unknown>, first:boolean) {
+    const digest = hashPayload(token);
+    if (first) {
+      this.db.prepare("INSERT INTO device_receipts VALUES (?,?,?,?)")
+        .run(account,command,digest,hashPayload(result));
+      return;
+    }
+    const row = this.db.prepare("SELECT token_digest,result_digest FROM device_receipts WHERE account_id=? AND command_id=?")
+      .get(account,command);
+    if (!row || row.token_digest !== digest)
+      throw new Hmc1ProtocolError("NOT_FOUND","Unknown or expired device command");
+    if (row.result_digest !== hashPayload(result))
+      throw new Hmc1ProtocolError("CONFLICT","Device command already has a different result");
   }
 
   trackTurn(turn:GroupTurn) {

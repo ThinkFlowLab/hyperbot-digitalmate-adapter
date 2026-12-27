@@ -1,5 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Hmc1ProtocolError } from "../../src/hmc1/validation.js";
 import {fixture} from "../fixture.js";
 import {DeviceBridge} from "../../src/hmc1/device-bridge.js";
 import {DeviceTools} from "../../src/hmc1/device-tools.js";
@@ -35,8 +39,9 @@ test("mobile reads bind the originating live session, authorize delegation and c
   const reply={...commands[0],status:"ok",city:"温州",latitude:20};
   await assert.rejects(a.gateway.dispatch("device.result",reply,other),/expired/);
   await assert.rejects(a.gateway.dispatch("device.result",{...reply,kind:"calendar.read"},first),/Wrong/);
-  await a.gateway.dispatch("device.result",reply,first);
-  await assert.rejects(a.gateway.dispatch("device.result",reply,first),/expired/);
+  const ack = await a.gateway.dispatch("device.result",reply,first);
+  assert.deepEqual(await a.gateway.dispatch("device.result",reply,first),ack);
+  await assert.rejects(a.gateway.dispatch("device.result",{...reply,receipt_token:"wrong"},first),/expired/);
   assert.deepEqual(await responses,[{status:"ok",city:"温州"},{status:"ok",city:"温州"}]);
   assert.deepEqual(await tools.read({...calendar,callId:"c"}),unavailable);
   const answer=tools.read({...calendar,runId:"child",botId:"other"});
@@ -82,4 +87,56 @@ test("calendar read sends UTC instants and coalesces equivalent local and UTC ca
     {start:"2026-03-01T00:00:00Z",end:"2026-04-01T00:00:00.001Z"},
   ].entries()) assert.deepEqual(await read(args,"invalid"+i), {status:"unavailable"});
   assert.equal(commands.length, 2);
+});
+
+test("lost device acknowledgement survives reconnect and restart without publishing or storing private data", async t => {
+  const dir = mkdtempSync(join(tmpdir(),"mobile-device-"));
+  const file = join(dir,"adapter.sqlite");
+  let x = fixture(file);
+  let bridge = new DeviceBridge(x.gateway);
+  t.after(() => {bridge.close(); x.close(); rmSync(dir,{recursive:true,force:true});});
+  const first = session(), next = session();
+  let command: Record<string,unknown> = {};
+  x.gateway.emitEvent = (_,event,data) => {
+    assert.equal(event,"device.request");
+    command = data;
+  };
+  const pending = bridge.dispatchDeviceRequest("a",{kind:"city.read",source_message_id:"m"},{only:first});
+  const {command_id,receipt_token} = command;
+  const reply = {command_id, receipt_token, status:"ok", kind:"city.read", city:"Private City Marker"};
+  const ack = {command_id,status:"recorded"};
+  assert.deepEqual(await x.gateway.dispatch("device.result",reply,first),ack);
+  assert.deepEqual(await pending,reply);
+  const retry = async () => {
+    assert.deepEqual(await x.gateway.dispatch("device.result",{city:reply.city,...commandFields()},next),ack);
+    for(const [data,phone,code] of [
+      [{...reply,city:"another"},next,"CONFLICT"],
+      [{...reply,status:"cancelled"},next,"CONFLICT"],
+      [{...reply,receipt_token:"other"},next,"NOT_FOUND"],
+      [reply,{...next,accountId:"b"},"NOT_FOUND"],
+    ] as const) await assert.rejects(x.gateway.dispatch("device.result",data,phone),
+      error => error instanceof Hmc1ProtocolError && error.fault.code === code);
+  };
+  function commandFields() {return {kind:reply.kind,status:reply.status,receipt_token,command_id};}
+  await retry();
+  bridge.close(); x.close();
+  const disk = readFileSync(file);
+  assert.ok(!disk.includes(reply.city) && !disk.includes(String(receipt_token)));
+  x = fixture(file);
+  bridge = new DeviceBridge(x.gateway);
+  x.gateway.emitEvent = () => assert.fail("device replay must not publish again");
+  await retry();
+});
+
+test("expiry only cancels on the device receiving the read", async t => {
+  const x = fixture(), phone = session(), other = session();
+  const bridge = new DeviceBridge(x.gateway);
+  t.after(() => {bridge.close();x.close();});
+  const events: string[] = [];
+  x.gateway.emitEvent = (_,event,_data,filter) => {
+    if (filter?.(phone) && !filter(other)) events.push(event);
+  };
+  await assert.rejects(bridge.dispatchDeviceRequest("a",{kind:"city.read",source_message_id:"m"},
+    {only:phone,timeoutMs:20}),/timed out/);
+  assert.deepEqual(events,["device.request","device.cancel"]);
 });
