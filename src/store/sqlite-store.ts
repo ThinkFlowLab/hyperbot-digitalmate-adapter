@@ -4,6 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { Change, ProjectionKind, Receipt } from "../hmc1/types.js";
 import { hashPayload, Hmc1ProtocolError } from "../hmc1/validation.js";
 
+export type DirectRun = {task:string; run:string; bot:string; chat:string; artifacts:string[]; send:string};
+export type Reservation = {seq:number; op:string; task:string; run:string; attempt:number; text:string|null};
+
 export type GroupTurn = {account:string; op:string; groupId:string; source:string; root:string; home:string;};
 
 export type BeginOperationResult =
@@ -95,6 +98,16 @@ export class AdapterStore {
       CREATE TABLE IF NOT EXISTS stop_intents (
         account_id TEXT NOT NULL, send_id TEXT NOT NULL, stop_id TEXT NOT NULL,
         PRIMARY KEY(account_id, send_id, stop_id)
+      );
+      CREATE TABLE IF NOT EXISTS direct_runs (
+        account TEXT NOT NULL, task TEXT NOT NULL, run TEXT NOT NULL, bot TEXT NOT NULL,
+        chat TEXT NOT NULL, artifacts TEXT NOT NULL, send TEXT NOT NULL,
+        PRIMARY KEY(account,task), UNIQUE(account,run)
+      );
+      CREATE TABLE IF NOT EXISTS direct_successors (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, op TEXT NOT NULL,
+        task TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL, text TEXT,
+        UNIQUE(account,task), UNIQUE(account,op)
       );
       CREATE TABLE IF NOT EXISTS steering_links (
         account TEXT NOT NULL, op TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL, native_id TEXT NOT NULL,
@@ -326,6 +339,36 @@ export class AdapterStore {
         : {...base,status:"rejected",error:{code:"STALE_TARGET",message:"Not a Home send",trace_id:crypto.randomUUID()}});
     }
     this.db.prepare("DELETE FROM stop_intents WHERE account_id=? AND send_id=?").run(account,send);
+  }
+
+  bindDirect(account:string,b:DirectRun) {
+    this.db.prepare(`INSERT INTO direct_runs VALUES(?,?,?,?,?,?,?) ON CONFLICT(account,task) DO UPDATE SET
+      run=excluded.run, artifacts=excluded.artifacts, send=excluded.send`)
+      .run(account,b.task,b.run,b.bot,b.chat,JSON.stringify(b.artifacts),b.send);
+  }
+
+  direct(account:string,id:string,by:"task"|"run"="task"):DirectRun|undefined {
+    const row=this.db.prepare("SELECT task,run,bot,chat,artifacts,send FROM direct_runs WHERE account=? AND "+
+      (by==="task"?"task":"run")+"=?").get(account,id) as (Omit<DirectRun,"artifacts">&{artifacts:string})|undefined;
+    return row && {...row,artifacts:JSON.parse(row.artifacts)};
+  }
+
+  reserveDirect(account:string,r:Omit<Reservation,"seq">) {
+    return Number(this.db.prepare("INSERT INTO direct_successors(account,op,task,run,attempt,text) VALUES(?,?,?,?,?,?)")
+      .run(account,r.op,r.task,r.run,r.attempt,r.text).lastInsertRowid);
+  }
+
+  reservations(account:string):Reservation[] {
+    return this.db.prepare("SELECT seq,op,task,run,attempt,text FROM direct_successors WHERE account=? ORDER BY seq")
+      .all(account) as Reservation[];
+  }
+
+  finishDirect(account:string,op:string) {
+    this.db.prepare("DELETE FROM direct_successors WHERE account=? AND op=?").run(account,op);
+  }
+
+  removeDirect(account:string,task:string) {
+    this.db.prepare("DELETE FROM direct_runs WHERE account=? AND task=?").run(account,task);
   }
 
   linkSteering(account:string,op:string,run:string,attempt:number,id:string) {

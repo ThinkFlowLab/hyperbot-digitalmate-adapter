@@ -43,6 +43,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
         peerCalls++;
         return respond(secret);
       }
+      if (action === "hold") return; // Hold the real Worker until cancellation.
       observations.push(prompt);
       return respond(action === "first" ? delivered : action);
     }
@@ -249,4 +250,40 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     if (kind==="docx") execFileSync(process.env.HYPERBOT_TEST_PYTHON, ["-c",
       "from zipfile import ZipFile;from io import BytesIO;import sys;assert sys.argv[1].encode() in ZipFile(BytesIO(sys.stdin.buffer.read())).read('word/document.xml')",beta],{input:raw});
   }
+
+  // The target is an independently authorized conversation with the same Bot.
+  // Reserve before cancellation and retry the stopped task on a distinct run.
+  action="hold";
+  const original=await rpc("message.send",{...target,operation_id:randomUUID(),text:"initial review"});
+  async function waitTask(predicate) {
+    for(let i=0;i<100;i++) {
+      const tasks=(await rpc("state.sync")).changes.filter(x=>x.kind==="task" && x.value);
+      const row=tasks.find(x=>predicate(x.value));
+      if(row) return row;
+      await sleep(90);
+    }
+    assert.fail("Timed out waiting for direct task");
+  }
+  const active=(await waitTask(x=>x.source_message_id===original.effect.message_id && x.status==="running")).value;
+  assert.ok(active.available_actions.includes("preempt"));
+  const preempt={operation_id:randomUUID(),action:"preempt",task_id:active.task_id,run_id:active.run_id,text:"alternate review"};
+  action="alternate";
+  let result=await rpc("task.control",preempt);
+  for(let i=0;i<80 && result.progress.phase!=="successor_started";i++) {
+    await sleep(100);
+    result=await rpc("operation.get",{operation_id:preempt.operation_id});
+  }
+  assert.equal(result.progress.phase,"successor_started");
+  assert.notEqual(result.progress.successor_task_id,active.task_id);
+  await waitTask(x=>x.task_id===result.progress.successor_task_id && x.status==="succeeded");
+  const stopped=await waitTask(x=>x.task_id===active.task_id && x.status==="stopped");
+  action="retried";
+  const retry={operation_id:randomUUID(),action:"retry",task_id:active.task_id,expected_revision:stopped.revision};
+  const ack=await rpc("task.control",retry);
+  assert.equal(ack.progress.phase,"successor_started");
+  assert.deepEqual(await rpc("task.control",retry),ack);
+  assert.notEqual(ack.progress.successor_run_id,active.run_id);
+  const completed=await waitTask(x=>x.task_id===active.task_id && x.status==="succeeded");
+  assert.equal(completed.value.run_id,ack.progress.successor_run_id);
+  assert.deepEqual((await history(target)).slice(-4).map(m=>m.text),["initial review","alternate review","alternate","retried"]);
 });

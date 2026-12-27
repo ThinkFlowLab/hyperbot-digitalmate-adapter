@@ -258,7 +258,7 @@ export class Hmc1Gateway {
   private async handleOperationGet(params: Record<string, unknown>, session: Hmc1Session) {
     const { operation_id } = validateOperationGetParams(params);
     const old=this.store.getOperation(session.accountId,operation_id);
-    if(old?.status==="accepted" && old.progress?.phase==="pending_apply")
+    if(old?.status==="accepted" && old.method==="task.control" && ["pending_apply","stopping","awaiting_stop","previous_ended"].includes(old.progress?.phase??""))
       await this.reconcileControl?.(session.accountId,operation_id);
     const receipt = this.store.getOperation(session.accountId, operation_id);
     if (!receipt) {
