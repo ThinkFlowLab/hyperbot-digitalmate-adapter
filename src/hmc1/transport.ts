@@ -217,6 +217,7 @@ export class Hmc1Gateway {
     session.timeZone = validated.time_zone;
     session.clientFeatures = new Set(validated.client_features ?? []);
     session.negotiatedFeatures = new Set(this.supportedFeatures);
+    if (this.methods.has("diagnostic.trace") && this.methods.has("diagnostic.submit")) session.negotiatedFeatures.add("diagnostics");
     if (this.methods.has("skill.list")) session.negotiatedFeatures.add("skills");
 
     // Ensure default home context exists so snapshot has a valid home context

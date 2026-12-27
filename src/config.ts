@@ -5,6 +5,7 @@ export interface AdapterConfig {
   port: number;
   workspaceDir: string;
   adapterStateDir: string;
+  diagnostics?: boolean;
   twoStageActivation: boolean;
   clientAuth: string | undefined;
   secretStore: string | undefined;
@@ -131,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdapterConfig 
     port,
     workspaceDir,
     adapterStateDir,
+    diagnostics: env.DIGITALMATE_DIAGNOSTICS === "1",
     twoStageActivation,
     clientAuth,
     secretStore,
