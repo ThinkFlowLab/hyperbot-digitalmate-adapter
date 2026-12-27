@@ -52,6 +52,12 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     }
     const result = messages.at(-1);
     const feedback = result.role === "tool" ? result.content : "";
+    if (action === "Open 工作.pdf") {
+      if (feedback) return respond(feedback.includes(alpha)?"read original":"missing content");
+      const refs = JSON.parse(messages.at(-1).content).conversation_uploads;
+      if (refs?.length!==1 || refs[0].name!=="工作.pdf") return respond("missing reference");
+      return call("read_artifact",{artifact_id:refs[0].id});
+    }
     if (action === "report" || action === "pdf" || action === "csv" || action === "docx") {
       if (feedback) return respond("done");
       if (action === "report") return call("save_text_artifact",{name:"audit.draft.report.md",format:"markdown",text:"# Summary\n"+alpha});
@@ -254,6 +260,10 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     if (kind==="docx") execFileSync(process.env.HYPERBOT_TEST_PYTHON, ["-c",
       "from zipfile import ZipFile;from io import BytesIO;import sys;assert sys.argv[1].encode() in ZipFile(BytesIO(sys.stdin.buffer.read())).read('word/document.xml')",beta],{input:raw});
   }
+
+  await stop();
+  await start();
+  await send("Open 工作.pdf","beebou","read original");
 
   // The target is an independently authorized conversation with the same Bot.
   // Reserve before cancellation and retry the stopped task on a distinct run.
