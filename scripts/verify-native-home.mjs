@@ -72,7 +72,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     }
     if (action === "calendar") {
       if (feedback) return respond(feedback.includes("permission_denied")?"denied":"missing");
-      return call("read_device_calendar",{start:"2026-04-04T00:00:00Z",end:"2026-04-05T00:00:00Z"});
+      return call("read_device_calendar",{start:"2026-04-04T00:00:00+08:00",end:"2026-04-05T00:00:00+08:00"});
     }
     if (action === "send") {
       if (feedback) return respond(feedback.includes("receipt") ? "submitted" : "missing");
@@ -122,6 +122,10 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
       if(frame.event!=="device.request") return;
       const {command_id,receipt_token,kind,source_message_id}=frame.data;
       assert.ok(source_message_id);
+      if (kind === "calendar.read") {
+        assert.equal(frame.data.start, "2026-04-03T16:00:00.000Z");
+        assert.equal(frame.data.end, "2026-04-04T16:00:00.000Z");
+      }
       const ack=await rpc("device.result",{command_id,receipt_token,...(kind==="city.read" ?
         {kind,status:"ok",city:alpha}:{status:"permission_denied"})});
       assert.equal(ack.status,"recorded");
