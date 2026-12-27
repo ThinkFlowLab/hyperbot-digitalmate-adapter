@@ -1,3 +1,4 @@
+import { displayMessage } from "./message-detail.js";
 import { registerSkills } from "./skills.js";
 import { notifyReply, registerNotifications } from "./notifications.js";
 import { GroupObserver } from "./group-observer.js";
@@ -795,7 +796,7 @@ export class ConversationBridge {
     const page = all.slice(startIdx, endIdx);
     const nextBefore = startIdx > 0 ? (page[0]?.message_id ?? null) : null;
     return {
-      messages: page,
+      messages: page.map(displayMessage),
       next_before: nextBefore,
     };
   }

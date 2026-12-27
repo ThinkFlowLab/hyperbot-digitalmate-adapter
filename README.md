@@ -89,3 +89,7 @@ This runs the real worker against a local model fixture. It checks correction of
 ### Enabled skills
 
 `skill.list` reads native skill metadata for the current Home binding. It needs a server with the scoped Bot skills API. Until that chat exists, during reset, or if the upstream cannot prove access, the response is `UNAVAILABLE`. Listing never provisions a Bot, creates a chat or runs a skill. A verified empty catalog returns an empty list. Native packages without DigitalMate display data use their skill name and revision. No prompt, path, tool schema or internal grant is sent to the phone.
+
+### Long answers
+
+`message_detail` supports the proposed Home answer budget. For Bot messages over 32,768 UTF-8 bytes, `state.sync` and `message.list` return the same bounded preview, notice, and full-body SHA-256 `text_ref`. The current mobile account may page the original answer with `message.detail` using the message ID, reference, and returned decimal byte offsets. Clearing the message or replacing its text invalidates the old read. Context reset alone preserves visible history.
