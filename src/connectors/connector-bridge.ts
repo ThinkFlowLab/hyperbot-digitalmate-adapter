@@ -104,7 +104,6 @@ export class ConnectorBridge {
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       user_code: `${userCode.slice(0, 4)}-${userCode.slice(4)}`,
     };
-    this.attempts.set(`${session.accountId}:${attemptId}`, attempt);
 
     const receipt: Receipt = {
       operation_id: opId,
@@ -112,8 +111,22 @@ export class ConnectorBridge {
       status: "accepted",
       effect: { kind: "authorization", attempt_id: attemptId },
     };
-    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    this.gateway.store.saveAttempt(session.accountId, attemptId, provider, false, receipt);
+    this.attempts.set(JSON.stringify([session.accountId,attemptId]), attempt);
     return receipt;
+  }
+
+  private lookup(account: string, attemptId: string): AuthorizationAttempt {
+    const meta = this.gateway.store.attemptMetadata(account,attemptId);
+    if (!meta || !VALID_PROVIDERS.has(meta.provider))
+      throw new Hmc1ProtocolError("NOT_FOUND", "Authorization attempt not found");
+    const key = JSON.stringify([account,attemptId]);
+    const current = this.attempts.get(key);
+    if (!meta.cancelled && current && current.expires_at && Date.parse(current.expires_at) > Date.now()) return current;
+    // A restart discards the live challenge. Only a fresh start can issue a new one.
+    this.attempts.delete(key);
+    return { attempt_id:attemptId, provider:meta.provider as ConnectorProvider,
+      status:meta.cancelled ? "cancelled" : "expired" };
   }
 
   private handleGetAttempt(params: Record<string, unknown>, session: Hmc1Session) {
@@ -121,11 +134,7 @@ export class ConnectorBridge {
     if (!isValidId(params.attempt_id)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "attempt_id must be a valid ID");
     }
-    const att = this.attempts.get(`${session.accountId}:${params.attempt_id}`);
-    if (!att) {
-      throw new Hmc1ProtocolError("NOT_FOUND", `Attempt ${params.attempt_id} not found`);
-    }
-    return att;
+    return this.lookup(session.accountId, params.attempt_id);
   }
 
   private handleCancel(params: Record<string, unknown>, session: Hmc1Session): Receipt {
@@ -138,10 +147,8 @@ export class ConnectorBridge {
     if (begin.kind === "conflict") throw new Hmc1ProtocolError("CONFLICT", `operation_id ${opId} conflict`);
     if (begin.kind === "replay") return begin.receipt;
 
-    const key = `${session.accountId}:${params.attempt_id}`;
-    const att = this.attempts.get(key);
-    if (!att) throw new Hmc1ProtocolError("NOT_FOUND", `Attempt ${params.attempt_id} not found`);
-    att.status = "cancelled";
+    const att = this.lookup(session.accountId, params.attempt_id);
+    if (att.status !== "waiting") throw new Hmc1ProtocolError("STALE_TARGET","Authorization attempt already closed");
 
     const receipt: Receipt = {
       operation_id: opId,
@@ -149,7 +156,8 @@ export class ConnectorBridge {
       status: "accepted",
       effect: { kind: "authorization", attempt_id: params.attempt_id },
     };
-    this.gateway.store.saveOperationReceipt(session.accountId, receipt);
+    this.gateway.store.saveAttempt(session.accountId,att.attempt_id,att.provider,true,receipt);
+    this.attempts.delete(JSON.stringify([session.accountId,att.attempt_id]));
     return receipt;
   }
 

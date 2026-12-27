@@ -115,6 +115,10 @@ export class AdapterStore {
         account TEXT NOT NULL, op TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL, native_id TEXT NOT NULL,
         PRIMARY KEY(account,op)
       );
+      CREATE TABLE IF NOT EXISTS connection_attempts (
+        account_id TEXT NOT NULL, attempt_id TEXT NOT NULL, provider TEXT NOT NULL,
+        cancelled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_id, attempt_id)
+      );
       CREATE TABLE IF NOT EXISTS operations (
         account_id TEXT NOT NULL,
         operation_id TEXT NOT NULL,
@@ -385,6 +389,22 @@ export class AdapterStore {
   steeringLink(account:string,op:string) {
     return this.db.prepare("SELECT run,attempt,native_id FROM steering_links WHERE account=? AND op=?")
       .get(account,op) as {run:string;attempt:number;native_id:string}|undefined;
+  }
+
+  // Keep the receipt and its recovery metadata together. Consent URLs and
+  // codes are process-local and never copied to the durable operations log.
+  saveAttempt(account: string, attempt: string, provider: string, cancelled: boolean, receipt: Receipt) {
+    this.transaction(() => {
+      this.db.prepare(`INSERT INTO connection_attempts VALUES (?, ?, ?, ?)
+        ON CONFLICT(account_id, attempt_id) DO UPDATE SET cancelled=1 WHERE excluded.cancelled=1`)
+        .run(account, attempt, provider, Number(cancelled));
+      this.saveOperationReceipt(account,receipt);
+    });
+  }
+
+  attemptMetadata(account: string, attempt: string) {
+    return this.db.prepare("SELECT provider, cancelled FROM connection_attempts WHERE account_id=? AND attempt_id=?")
+      .get(account,attempt) as {provider:string;cancelled:number}|undefined;
   }
 
   saveOperationReceipt(accountId: string, receipt: Receipt): void {
