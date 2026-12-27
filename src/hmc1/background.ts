@@ -20,6 +20,7 @@ export class BackgroundFeed {
     private directory: BotDirectory,
     private files: (a: string, run: string) => Promise<FileRef[]>,
     private notify: (a: string, run: string, id: string) => void,
+    private dispatchingHome: (account: string) => boolean = () => false,
   ) {}
   start(account: string) {
     if (this.controller || !this.client.sdk) return;
@@ -146,7 +147,8 @@ export class BackgroundFeed {
       if (!home()) return advance();
       const root = () => store.getObject<Task>(a, "task", "task-" + parent.id);
       // A fast worker may publish before message.send commits locally.
-      for (let i=0; i<10 && !signal.aborted && !root(); i++) await delay(50);
+      // Retry this cursor when the in-flight send commits, regardless of latency.
+      if (!root() && this.dispatchingHome(a)) throw new Error("Awaiting local Home binding");
       if (signal.aborted) return;
       if (!root() || root()?.deleted) return advance();
       const roster = await this.directory.refresh(a);
@@ -166,7 +168,7 @@ export class BackgroundFeed {
           if (!store.getObject(a, "activity", key)) store.upsertObject(a, "activity", key, {
             activity_id:key, task_id:taskId, bee_id:botId, kind,
             role:kind==="dispatch" ? "beebou" : "bee", text:task.value.title,
-            at:kind==="dispatch" ? source.value.created_at : new Date().toISOString(),
+            at:kind==="dispatch" ? source.value.created_at : e.at ?? new Date().toISOString(),
           });
         };
         record("dispatch");

@@ -160,6 +160,10 @@ export class ConversationBridge {
     gateway.registerMethod("task.clear", (p, s) => gateway.store.transaction(() => this.handleTaskClear(p, s)));
   }
 
+  dispatchingHome(account: string) {
+    return this.dispatching.has(this.targetKey(account));
+  }
+
   private targetKey(accountId: string, beeId?: string): string {
     return JSON.stringify([accountId, this.contextIdFor(beeId)]);
   }
@@ -621,6 +625,10 @@ export class ConversationBridge {
 
       try {
         const run = await this.hyperbot.getRun(runId);
+        if (run.groupId || run.parentRunId || run.id !== runId) {
+          this.finalizeProjection(record, "cancelled");
+          return;
+        }
         if (run.attempt !== undefined) record.attempt = run.attempt;
         if (run.state === "succeeded" || run.state === "completed") {
           await this.finalizeProjection(record, "completed", undefined, run.output ?? "");
@@ -1050,6 +1058,8 @@ export class ConversationBridge {
     const runId = params.run_id;
     if (runId !== taskRow.value.run_id) throw new Hmc1ProtocolError("STALE_TARGET", "Run does not belong to task");
 
+    if (!taskRow.value.available_actions.includes(action))
+      throw new Hmc1ProtocolError("STALE_TARGET", "Action unavailable for this task");
     if (action === "stop") {
       await this.hyperbot.cancelRun(runId);
       const receipt: Receipt = {

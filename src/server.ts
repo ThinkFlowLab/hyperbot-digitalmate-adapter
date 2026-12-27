@@ -181,7 +181,8 @@ export function createAdapterServer(options: AdapterServerOptions): {
   bridge.setOnRunCompleted(completed);
   const background = new BackgroundFeed(gateway,hyperbotClient,interactionBridge,bridge.directory,
     (account_id,run_id)=>bridge.collectOutputs({account_id,run_id}),
-    (account,runId,messageId)=>completed(account,{runId,messageId,taskId:"task-"+runId,outcome:"completed"}));
+    (account,runId,messageId)=>completed(account,{runId,messageId,taskId:"task-"+runId,outcome:"completed"}),
+    account=>bridge.dispatchingHome(account));
   const connectorBridge = new ConnectorBridge({
     gateway,
     enabledProviders: config.enabledConnectorProviders,

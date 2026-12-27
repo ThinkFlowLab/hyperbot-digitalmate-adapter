@@ -50,6 +50,10 @@ test("only verified personal peer status is projected, never private content or 
   await consume(3);
   const peer=()=>a.store.getObject<Task>("a","task","task-peer");
   assert.equal(peer()?.value.status,"running");
+  for(const action of ["steer","stop"]) {
+    await assert.rejects(a.rpc("task.control",{operation_id:crypto.randomUUID(),action,
+      task_id:"task-peer",run_id:"peer",...(action==="steer"?{text:"interrupt"}:{})}),/Action unavailable/);
+  }
   state="succeeded";
   await consume(4);
   await consume(5);
@@ -101,4 +105,18 @@ test("roster status uses all live work and dispatch order, respects account, cle
   assert.equal(a.store.getObject("a","task","x"), null);
   save("new","stopped");
   assert.equal(status(), "idle");
+});
+
+test("restart discards old group and peer replies without publishing their content", async t => {
+  const a=fixture();
+  t.after(()=>a.close());
+  for(const legacy of [{groupId:"room"},{parentRunId:"root"}]) {
+    const op=crypto.randomUUID();
+    const id=crypto.randomUUID();
+    a.store.upsertObject("a","reply",op,{send_operation_id:op,source_message_id:"src",message_id:"msg-a-"+id,status:"waiting"});
+    a.client.getRun=async run=>({id:run,state:"succeeded",...legacy,output:"private"});
+    await a.bridge.reconcileReply("a",op);
+    assert.equal(a.store.getObject("a","reply",op)?.value.status,"stopped");
+    assert.equal(a.store.listObjects("a","message").length,0);
+  }
 });
