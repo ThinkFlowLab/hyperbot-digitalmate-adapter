@@ -107,3 +107,9 @@ The built-in Markdown report owner accepts a single required title field and opt
 ### Mobile plans
 
 A Bot can publish a Markdown file named `<name>.plan.md` through the approved artifact tool. The first level-one heading gives the title, introductory text gives the goal and Markdown checklist items give ordered stages. Limit the file to 32 KiB and 100 stages. The public author determines the Bot identity. Home replies without a Bot origin cannot create a plan. The plan ledger retains the exact product version and checks availability on read. Marking a plan complete records the user's decision and leaves the underlying task and checklist history intact.
+
+### Optional native mobile read tools
+
+On a managed, co-located Hyperbot checkout, set `DIGITALMATE_DEVICE_TOOLS=1` with the application or personal profile. Enable `read_device_city` and `read_device_calendar` through the Bot's existing tool grants or add them to `DIGITALMATE_INITIAL_TOOLS` for newly created Home Bots. Existing Bot grants stay unchanged. The extension also teaches authorized artifact writers the report and plan conventions. It loads the matching core package alongside the SDK.
+
+The managed child uses an ephemeral private Unix socket. The adapter verifies the running Bot, source message, native conversation or group ancestry, live initiating mobile session and declared device capabilities. The device controls permission. No write operation is exposed. Disconnected sessions and missing origins fail closed. Requests expire after 20 seconds. Exact call retries share a result within the 10-minute live binding. Calendar reads are bounded to 31 days and 50 entries. Returned city or event summaries are visible to the requesting model.

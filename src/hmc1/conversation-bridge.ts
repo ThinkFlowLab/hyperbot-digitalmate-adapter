@@ -65,6 +65,7 @@ export interface MessageFileResolver {
 }
 
 export class ConversationBridge {
+  deviceTools?: import("./device-tools.js").DeviceTools;
   private readonly groups: GroupObserver;
   readonly directory: BotDirectory;
   private readonly gateway: Hmc1Gateway;
@@ -359,6 +360,8 @@ export class ConversationBridge {
       });
       this.gateway.emitStateChanged(session.accountId);
 
+      if (run.botId) this.deviceTools?.bind(run.id,{session,source:userMessageId,bot:run.botId,
+        ...(team?{group:conversationId}:{conversation:conversationId})});
       if (beeId) store.finishStops(session.accountId, opId, false);
       if (store.pendingStops(session.accountId, opId).length) {
         await this.applyStops(reqRecord);

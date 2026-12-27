@@ -13,6 +13,8 @@ export interface DeviceCommandInput {
 }
 
 interface PendingDeviceCommand {
+  only?: Hmc1Session;
+  kind: DeviceKind;
   commandId: string;
   receiptToken: string;
   accountId: string;
@@ -33,7 +35,7 @@ export class DeviceBridge {
   dispatchDeviceRequest(
     accountId: string,
     input: DeviceCommandInput,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number;only?:Hmc1Session },
   ): Promise<Record<string, unknown>> {
     const timeoutMs = options?.timeoutMs ?? 15_000;
     const commandId = `cmd_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -52,7 +54,7 @@ export class DeviceBridge {
       timer.unref?.();
 
       this.pending.set(commandId, {
-        commandId,
+        only:options?.only, kind:input.kind, commandId,
         receiptToken,
         accountId,
         timer,
@@ -74,7 +76,7 @@ export class DeviceBridge {
           ...(input.event ? { event: input.event } : {}),
           ...(input.target ? { target: input.target } : {}),
         },
-        (s) => s.deviceCapabilities.includes(input.kind),
+        (s) => (!options?.only || options.only===s) && s.deviceCapabilities.includes(input.kind),
       );
     });
   }
@@ -84,9 +86,10 @@ export class DeviceBridge {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "command_id, receipt_token, and status are required");
     }
     const entry = this.pending.get(params.command_id);
-    if (!entry || entry.accountId !== session.accountId || entry.receiptToken !== params.receipt_token) {
+    if (!entry || (entry.only && entry.only!==session) || entry.accountId !== session.accountId || entry.receiptToken !== params.receipt_token) {
       throw new Hmc1ProtocolError("NOT_FOUND", `Unknown or expired device command ${params.command_id}`);
     }
+    if(params.status==="ok" && entry.kind!==params.kind) throw new Hmc1ProtocolError("INVALID_ARGUMENT","Wrong device result kind");
     clearTimeout(entry.timer);
     this.pending.delete(params.command_id);
     entry.resolve(params);
