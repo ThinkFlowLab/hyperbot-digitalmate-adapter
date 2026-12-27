@@ -1,6 +1,6 @@
 // ServerExtensionV1 in Hyperbot's own process. Resolve the matching runtime
 // next to the SDK so plugin registration uses the host's service identities.
-import { mobileGuidance } from "./mobile-guidance.js";
+import { deviceToolResult, mobileGuidance } from "./mobile-guidance.js";
 import { request } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,14 +26,14 @@ const providers=[
 type Scope={runId:string;callId:string;botId:string;signal:AbortSignal;groupId?:string;conversationId?:string};
 function invoke(name:string,args:unknown,scope:Scope) {
   return new Promise<{content:string}>(done=>{
-    const fail=()=>done({content:'{"status":"unavailable"}'});
+    const fail=()=>done(deviceToolResult(name,'{"status":"unavailable"}'));
     const req=request({socketPath:process.env.DIGITALMATE_TOOL_SOCKET,path:"/read",method:"POST",
       signal:AbortSignal.any([scope.signal,AbortSignal.timeout(24000)])},res=>{
         res.setEncoding("utf8");
         let content="";
         res.on("data",chunk=>{content+=chunk;if(content.length>65536)res.destroy();});
         res.on("error",fail);
-        res.on("end",()=>res.statusCode===200?done({content}):fail());
+        res.on("end",()=>res.statusCode===200?done(deviceToolResult(name,content)):fail());
       });
     req.on("error",fail);
     const {botId,runId,callId,groupId,conversationId}=scope;
