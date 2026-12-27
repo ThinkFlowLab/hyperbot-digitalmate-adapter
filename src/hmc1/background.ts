@@ -20,6 +20,7 @@ export class BackgroundFeed {
     private directory: BotDirectory,
     private files: (a: string, run: string) => Promise<FileRef[]>,
     private notify: (a: string, run: string, id: string) => void,
+    private dispatchingHome: (account: string) => boolean = () => false,
   ) {}
   start(account: string) {
     if (this.controller || !this.client.sdk) return;
@@ -116,19 +117,71 @@ export class BackgroundFeed {
       run.id !== e.runId ||
       !run.conversationId ||
       !run.botId ||
-      run.groupId ||
-      run.parentRunId ||
-      !["schedule", "webhook", "composio"].includes(run.triggerSource ?? "")
-    )
-      return advance();
+      run.groupId
+    ) return advance();
     const { conversationId, botId } = run;
+    const done = TERMINAL_RUN_STATES.has(run.state);
+    const status: Task["status"] = done
+      ? run.state === "succeeded" || run.state === "completed"
+        ? "succeeded"
+        : run.state === "failed"
+          ? "failed"
+          : "stopped"
+      : run.state === "queued"
+        ? "queued"
+        : run.state.startsWith("waiting")
+          ? "waiting"
+          : "running";
+
+    // A consultation is activity on a Home request. Its private input, draft,
+    // reply and tools never become messages, files or controls on the phone.
+    if (run.parentRunId && !run.triggerSource) {
+      const parent = await this.client.getRun(run.parentRunId).catch(error => {
+        if (error?.status === 404 || error?.status === 403) return undefined;
+        throw error;
+      });
+      if (!parent || parent.id !== run.parentRunId || parent.groupId || parent.parentRunId ||
+          parent.triggerSource || !parent.conversationId || parent.conversationId === conversationId ||
+          !parent.botId || parent.botId === botId || parent.botId !== store.homeBot()) return advance();
+      const home = () => store.currentTarget(a, parent.conversationId!, parent.botId!) === "home";
+      if (!home()) return advance();
+      const root = () => store.getObject<Task>(a, "task", "task-" + parent.id);
+      // A fast worker may publish before message.send commits locally.
+      // Retry this cursor when the in-flight send commits, regardless of latency.
+      if (!root() && this.dispatchingHome(a)) throw new Error("Awaiting local Home binding");
+      if (signal.aborted) return;
+      if (!root() || root()?.deleted) return advance();
+      const roster = await this.directory.refresh(a);
+      if (signal.aborted) return;
+      const task = root();
+      if (!home() || !task || task.deleted || task.value.bee_id !== parent.botId ||
+          !roster.some(b => b.bee_id === botId) || store.getObject(a, "task", taskId)?.deleted) return advance();
+      const source = store.getObject<Message>(a, "message", task.value.source_message_id);
+      if (!source || source.deleted || source.value.author !== "user" || source.value.bee_id) return advance();
+      store.transaction(() => {
+        this.directory.saveTask(a, {
+          task_id:taskId, bee_id:botId, title:task.value.title, run_id:run.id,
+          source_message_id:source.value.message_id, status, available_actions:[], files:[],
+        });
+        const record = (kind:"dispatch"|"report") => {
+          const key = "consult-" + kind + "-" + run.id;
+          if (!store.getObject(a, "activity", key)) store.upsertObject(a, "activity", key, {
+            activity_id:key, task_id:taskId, bee_id:botId, kind,
+            role:kind==="dispatch" ? "beebou" : "bee", text:task.value.title,
+            at:kind==="dispatch" ? source.value.created_at : e.at ?? new Date().toISOString(),
+          });
+        };
+        record("dispatch");
+        if (status==="succeeded") record("report");
+        advance();
+      });
+      this.gateway.emitStateChanged(a);
+      return;
+    }
+    if (run.parentRunId || !["schedule", "webhook", "composio"].includes(run.triggerSource ?? "")) return advance();
     const target = store.currentTarget(a, conversationId, botId);
     if (target !== "home" && target !== "bee:" + botId) return advance();
-    if (
-      target === "home" &&
-      (store.homeBot() !== botId || await this.client.automaticTeams())
-    )
-      return advance();
+    if (target === "home" && store.homeBot() !== botId) return advance();
     const sdk = this.client.sdk!;
     let page = await sdk.conversationChat(conversationId);
     const output = (m: (typeof page.messages)[number]) =>
@@ -147,18 +200,6 @@ export class BackgroundFeed {
       (r) => r.run.id === run.id && r.run.botId === botId,
     );
     if (!link) return advance();
-    const done = TERMINAL_RUN_STATES.has(run.state);
-    const status: Task["status"] = done
-      ? run.state === "succeeded" || run.state === "completed"
-        ? "succeeded"
-        : run.state === "failed"
-          ? "failed"
-          : "stopped"
-      : run.state === "queued"
-        ? "queued"
-        : run.state.startsWith("waiting")
-          ? "waiting"
-          : "running";
     const id =
       (target === "home" ? "" : HISTORY_PREFIX) + (published?.id ?? "");
     const files =

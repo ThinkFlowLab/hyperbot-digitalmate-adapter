@@ -82,6 +82,7 @@ export interface HyperbotClientOptions {
   apiToken?: string;
   homeBinding?: HomeBinding;
   initialTools?: string[];
+  initialPersonalCapture?: boolean;
   fetchImpl?: typeof fetch;
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
@@ -107,24 +108,13 @@ export class HyperbotClient {
   private readonly apiUrl: string;
   private readonly apiToken?: string;
   readonly defaultBotId = "default";
-  private automatic?: Promise<boolean>;
-
-  automaticTeams(): Promise<boolean> {
-    return this.automatic ??= this.requestJson<{ features?: string[] }>("GET", "/v1/capabilities")
-      .then(result => Array.isArray(result.features) && result.features.includes("automatic-teams"))
-      .catch(error => {
-        if (error instanceof Error && /GET \/v1\/capabilities failed \((404|405)\)/.test(error.message)) return false;
-        this.automatic = undefined;
-        throw error;
-      });
-  }
-
   private readonly fetchImpl: typeof fetch;
   private readonly reconnectDelayMs: number;
   private readonly maxReconnectAttempts: number;
 
   constructor(options: HyperbotClientOptions) {
     this.homeBinding = options.homeBinding;
+    this.initialPersonalCapture = options.initialPersonalCapture === true;
     this.initialTools = options.initialTools ?? ["get_utc_time", "ask_user", "save_text_artifact"];
     this.apiUrl = options.apiUrl.replace(/\/+$/, "");
     this.apiToken = options.apiToken;
@@ -165,12 +155,12 @@ export class HyperbotClient {
   }
 
   private readonly homeBinding?: HomeBinding;
+  private readonly initialPersonalCapture: boolean;
   private readonly initialTools: string[];
   private resolving?: Promise<string>;
 
-  async listSkills(bot: string, chat: string, team: boolean): Promise<unknown> {
-    if (team) await this.teamMembers(chat, bot);
-    const query = new URLSearchParams(team ? {groupId:chat} : {conversationId:chat});
+  async listSkills(bot: string, chat: string): Promise<unknown> {
+    const query = new URLSearchParams({conversationId:chat});
     return this.requestJson("GET", "/v1/bots/" + encodeURIComponent(bot) + "/skills?" + query);
   }
 
@@ -205,9 +195,10 @@ export class HyperbotClient {
       home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
         name: "Hyperbot",
         enabledTools: this.initialTools,
+        ...(this.initialPersonalCapture && { personalCapture: true }),
       }, {"idempotency-key":"digitalmate-home-v2"});
     } else if (home.name === "Hyperbot" && home.profileVersion === 1 &&
-               retiredAutomaticPrompts.has(home.instructions ?? "") && await this.automaticTeams()) {
+               retiredAutomaticPrompts.has(home.instructions ?? "")) {
       await this.requestJson("PATCH", "/v1/bots/" + encodeURIComponent(home.id), {
         expectedVersion: home.profileVersion, instructions: neutralInstructions,
       });
@@ -240,13 +231,10 @@ export class HyperbotClient {
   async uploadArtifact(input: {
     name: string;
     bytes: Buffer | Uint8Array;
-    groupId?: string;
     idempotencyKey: string;
   }): Promise<{ id: string; name?: string; mediaType?: string; size?: number }> {
     if (input.bytes.byteLength > maxUploadBytes) throw new Hmc1ProtocolError("TOO_LARGE", "Attachment exceeds 8 MiB");
-    if (input.groupId !== undefined) await this.checkedTeamHome(input.groupId);
-    const query = input.groupId === undefined ? "" : "?groupId=" + encodeURIComponent(input.groupId);
-    const res = await this.fetchImpl(`${this.apiUrl}/v1/artifacts/uploads${query}`, {
+    const res = await this.fetchImpl(`${this.apiUrl}/v1/artifacts/uploads`, {
       method: "POST",
       headers: this.headers({
         "content-type": "application/octet-stream",
@@ -313,66 +301,6 @@ export class HyperbotClient {
       body,
       { "idempotency-key": input.idempotencyKey },
     );
-  }
-
-  async createTeam(home: string, key: string) {
-    const name = "Home " + key.slice(0, 8);
-    if (this.sdk?.createAutomaticTeam) return this.sdk.createAutomaticTeam(name, home, key);
-    return this.requestJson<{id:string}>("POST", "/v1/groups/automatic", {name, homeBotId:home}, {"idempotency-key":key});
-  }
-
-  async teamMembers(groupId:string, home:string) {
-    const group = "/v1/groups/" + encodeURIComponent(groupId);
-    const members = await this.requestJson<Array<{kind:string;id:string}>>("GET",group+"/members");
-    const actors = new Set(members.filter(m => m.kind === "bot").map(m => m.id));
-    if (members.length !== actors.size + 1 || !members.some(m => m.kind === "user") || !actors.delete(home))
-      throw new Hmc1ProtocolError("FORBIDDEN", "Home membership changed");
-    return actors;
-  }
-
-  private async checkedTeamHome(groupId: string): Promise<string> {
-    const home = await this.resolveBotId();
-    const members = await this.teamMembers(groupId, home);
-    if (members.size) {
-      const owned = new Set((await this.listBots()).filter(b => !b.shared).map(b => b.id));
-      for (const id of members) if (!owned.has(id)) throw new Hmc1ProtocolError("FORBIDDEN", "Invalid team member");
-    }
-    return home;
-  }
-
-  async sendTeamMessage(groupId:string, input: Parameters<HyperbotClient["sendMessage"]>[1]) {
-    // Membership may change after the last file upload.
-    const home = await this.checkedTeamHome(groupId);
-    const group = "/v1/groups/" + encodeURIComponent(groupId);
-    const message = {
-      input:input.text, mentionedBotIds:[home], artifactIds:input.artifactIds,replyToMessageId:input.replyToMessageId
-    };
-    if (this.sdk) return this.sdk.postGroupMessage(groupId,message,input.idempotencyKey);
-    return this.requestJson<{message:HyperbotMessage; runs:HyperbotRun[]}>("POST",group+"/messages",message,{"idempotency-key":input.idempotencyKey});
-  }
-
-  async groupTurn(groupId:string, source:string, root:string) {
-    const prefix = "/v1/groups/"+encodeURIComponent(groupId);
-    const ctx = await this.requestJson<{source:{id:string};runs:HyperbotRun[]}>("GET",
-      prefix+"/runs/"+encodeURIComponent(root)+"/context");
-    if (ctx.source.id !== source || !ctx.runs.some(r=>r.id===root && r.groupId===groupId))
-      throw new Error("Unrelated group turn");
-    const runs = ctx.runs.filter(r=>r.groupId===groupId);
-    type Published = {id:string;groupId:string;runId:string;authorKind:string;authorId:string;at:string;text:string};
-    const messages: Published[] = [];
-    if (runs.some(r=>TERMINAL_RUN_STATES.has(r.state)) || runs.length > 1) {
-      let after = source;
-      for (;;) {
-        const page = await this.requestJson<Published[]>("GET",prefix+"/messages?after="+encodeURIComponent(after));
-        messages.push(...page.filter(m=>m.groupId===groupId && m.authorKind==="bot" &&
-          runs.some(r=>r.id===m.runId && r.botId===m.authorId)));
-        if (page.length < 100) break;
-        const next = page.at(-1)!.id;
-        if (next === after) throw new Error("Invalid group cursor");
-        after = next;
-      }
-    }
-    return {runs,messages};
   }
 
   async getRun(runId: string): Promise<HyperbotRun> {

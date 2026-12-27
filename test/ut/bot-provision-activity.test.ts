@@ -212,7 +212,7 @@ test("retire only unedited automatic factory policies once, preserving permissio
     [1, prior, "Hyperbot", true, true], [1, recent, "Hyperbot", true, true],
     [2, prior, "Hyperbot", true, false], [2, recent, "Hyperbot", true, false],
     [1, recent + " Custom", "Hyperbot", true, false], [1, recent, "Mine", true, false],
-    [1, recent, "Hyperbot", false, false],
+    [1, recent, "Hyperbot", false, true],
   ] as const) {
     const home = {name, id:"home", profileVersion:version, instructions};
     let writes = 0;
@@ -232,5 +232,25 @@ test("retire only unedited automatic factory policies once, preserving permissio
     assert.equal(await client().resolveBotId(), "home");
     assert.equal(await client().resolveBotId(), "home");
     assert.equal(writes, Number(changed));
+  }
+});
+
+test("private learning requires explicit opt-in and never changes an existing Home", async () => {
+  for (const value of [undefined, "0", "true", "1"]) {
+    const {hyperbot} = loadConfig({DIGITALMATE_INITIAL_PERSONAL_CAPTURE:value});
+    const bots: {id:string; name:string}[] = [];
+    let writes = 0;
+    const client = () => new HyperbotClient({...hyperbot, fetchImpl:async (_url, init) => {
+      if (init?.method === "GET") return Response.json(bots);
+      assert.equal(init?.method,"POST");
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.personalCapture, value === "1" ? true : undefined);
+      writes++;
+      bots.push({id:"owned",name:body.name});
+      return Response.json(bots[0]);
+    }});
+    assert.equal(await client().resolveBotId(),"owned");
+    assert.equal(await client().resolveBotId(),"owned");
+    assert.equal(writes,1);
   }
 });

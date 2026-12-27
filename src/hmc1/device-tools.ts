@@ -6,7 +6,7 @@ import type { Hmc1Session } from "./transport.js";
 import type { DeviceBridge, DeviceCommandInput } from "./device-bridge.js";
 import { isPlainObject,isValidId,hashPayload } from "./validation.js";
 
-type Origin={session:Hmc1Session;source:string;bot:string;group?:string;conversation?:string;expires:number};
+type Origin={session:Hmc1Session;source:string;bot:string;conversation:string;expires:number};
 const unavailable={status:"unavailable"};
 // The model can use a numeric offset. HM-C1 validates a UTC instant before
 // consulting the OS calendar. Never interpret a floating time on the server.
@@ -72,15 +72,9 @@ export class DeviceTools {
     const run=await this.client.getRun(p.runId);
     if(run.id!==p.runId || run.botId!==p.botId || run.state!=="running" ||
        (run.groupId??null)!==(p.groupId??null) || (run.conversationId??null)!==(p.conversationId??null)) return unavailable;
-    let current=run;
-    for(let i=0;i<8 && current.parentRunId && !this.origins.has(current.id);i++) {
-      const parent=await this.client.getRun(current.parentRunId);
-      if(!run.groupId || parent.groupId!==run.groupId || parent.id!==current.parentRunId) return unavailable;
-      current=parent;
-    }
-    const origin=this.origins.get(current.id);
-    if(!origin || current.botId!==origin.bot || origin.group!==(run.groupId??undefined) ||
-        (!origin.group && origin.conversation!==run.conversationId)) return unavailable;
+    if(run.groupId || run.parentRunId || !run.conversationId) return unavailable;
+    const origin=this.origins.get(run.id);
+    if(!origin || run.botId!==origin.bot || origin.conversation!==run.conversationId) return unavailable;
     const {session,source}=origin;
     const cmd=command(p.name,p.args,source);
     if(!cmd || !session.opened || session.ws.readyState!==1 || !session.deviceCapabilities.includes(cmd.kind)) return unavailable;

@@ -7,6 +7,16 @@ import { pathToFileURL } from "node:url";
 
 const {toolServices,runHookServices}=await import(pathToFileURL(resolve(process.env.HYPERBOT_SDK_PATH!,
   "../core/dist/index.js")).href);
+// Use the deployment's search-only credential with Hyperbot's fixed DeepSeek
+// Search API endpoint. Leave the host provider alone when it isn't configured.
+const searchKey = () => process.env.DIGITALMATE_DEEPSEEK_SEARCH_API_KEY?.trim();
+const searchPlugins = [];
+if (searchKey()) {
+  const { deepSeekSearchPlugin } = await import(pathToFileURL(resolve(
+    process.env.HYPERBOT_SDK_PATH!, "../web-search/dist/index.js",
+  )).href);
+  searchPlugins.push(deepSeekSearchPlugin({ apiKey: searchKey }));
+}
 const providers=[
   {name:"read_device_city",description:"Read the current phone city with permission only for a request about the user's present location. Never call for a named destination. Never infer location from previous turns.",
     parameters:{type:"object",properties:{},additionalProperties:false}},
@@ -32,13 +42,13 @@ function invoke(name:string,args:unknown,scope:Scope) {
 }
 
 export default {
-  apiVersion:1,id:"digitalmate",version:"1",plugins:[{
+  apiVersion:1,id:"digitalmate",version:"1",plugins:[...searchPlugins,{
     id:"mobile-tools",version:"1",contributes:[toolServices.registered,runHookServices.policies],
     activate(host:{contribute:(key:unknown,value:unknown)=>void}) {
       host.contribute(toolServices.registered,{
         implementation:{id:"mobile-tools",version:"1"},
         definitions:()=>providers,
-        available:(_name:string,s:Scope)=>!!(s.groupId||s.conversationId),
+        available:(_name:string,s:Scope)=>!!s.conversationId && !s.groupId,
         execute:invoke,
       });
       host.contribute(runHookServices.policies,(_scope:Scope,names:string[])=>mobileGuidance(names));

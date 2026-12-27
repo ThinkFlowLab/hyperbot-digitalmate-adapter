@@ -7,7 +7,7 @@ import { hashPayload, Hmc1ProtocolError } from "../hmc1/validation.js";
 export type DirectRun = {task:string; run:string; bot:string; chat:string; artifacts:string[]; send:string};
 export type Reservation = {seq:number; op:string; task:string; run:string; attempt:number; text:string|null};
 
-export type GroupTurn = {account:string; op:string; groupId:string; source:string; root:string; home:string;};
+
 
 export type BeginOperationResult =
   | { kind: "new"; receipt: Receipt }
@@ -96,9 +96,6 @@ export class AdapterStore {
 
       CREATE TABLE IF NOT EXISTS feed_positions (
         account TEXT NOT NULL, feed TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(account,feed)
-      );
-      CREATE TABLE IF NOT EXISTS group_turns (
-        account TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(account,op)
       );
       CREATE TABLE IF NOT EXISTS stop_intents (
         account_id TEXT NOT NULL, send_id TEXT NOT NULL, stop_id TEXT NOT NULL,
@@ -234,12 +231,12 @@ export class AdapterStore {
       FROM conversation_bindings b JOIN projections p
         ON p.account_id=b.account_id AND p.kind='context' AND p.object_id='home' AND p.deleted=0
         AND json_extract(p.value_json,'$.generation')=b.generation
-      WHERE b.account_id=? AND b.target IN ('automatic-home','home') AND b.conversation_id IS NOT NULL
+      WHERE b.account_id=? AND b.target = 'home' AND b.conversation_id IS NOT NULL
       LIMIT 2`).all(account) as Array<{bot:string;chat:string;target:string;generation:number}>;
     const row = rows.length === 1 ? rows[0] : undefined;
     const home = this.homeBot();
     if (home && row?.bot !== home) return undefined;
-    return row && {bot:row.bot, chat:row.chat, generation:row.generation, team:row.target === "automatic-home"};
+    return row && {bot:row.bot, chat:row.chat, generation:row.generation};
   }
 
   currentTarget(account:string,conversation:string,bot:string): string | undefined {
@@ -266,20 +263,8 @@ export class AdapterStore {
       throw new Hmc1ProtocolError("CONFLICT","Device command already has a different result");
   }
 
-  trackTurn(turn:GroupTurn) {
-    this.db.prepare("INSERT INTO group_turns VALUES (?,?,?)").run(turn.account,turn.op,JSON.stringify(turn));
-  }
-
   pendingReplies(account:string):string[] {
     return this.db.prepare("SELECT object_id FROM projections WHERE account_id=? AND kind='reply' AND deleted=0 AND json_extract(value_json,'$.status') IN ('waiting','streaming')").all(account).map(r=>String(r.object_id));
-  }
-
-  pendingTurns(account:string):GroupTurn[] {
-    return this.db.prepare("SELECT data FROM group_turns WHERE account=?").all(account).map(r=>JSON.parse(String(r.data)));
-  }
-
-  finishTurn(account:string,op:string) {
-    this.db.prepare("DELETE FROM group_turns WHERE account=? AND op=?").run(account,op);
   }
 
   private nextRevision(accountId: string): number {

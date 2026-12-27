@@ -52,23 +52,23 @@ Home uses an owned Bot. The adapter persists its identity and provisions a Home 
 
 Other owned Bots are available for private conversations. Each account, target, Bot and generation has an independent conversation binding. Reset keeps history and starts a fresh conversation. Clear also hides previous messages and replies. The HM-C1 author values beebou and bee, and the bee_id field, are wire compatibility aliases. No role-specific extension, assignment socket or custom dispatch tool is required.
 
-### Native team mode
+### Private Bot collaboration
 
-Use a single-owner sandbox. The adapter starts its managed Hyperbot child with the application profile by default. An explicit HYPERBOT_PROFILE takes precedence. For external servers, enable the application profile and check that /v1/capabilities includes automatic-teams. Older servers and profiles without the capability retain private Home. Restart the adapter after changing profiles.
+Use a single-owner sandbox. Home always opens a private conversation with the primary Bot. The managed child defaults to the personal profile with `HYPERBOT_PRIVATE_SPECIALISTS=1`. Set the switch to 0 to opt out. On an external server, enable the same settings for private specialist creation. Deployments without this capability still support direct chat. Existing history remains visible. Old group bindings are never used for new requests.
 
-No Bot IDs are configured. Each Home generation opens an idempotent automatic group with Home as the only initial Bot. On first upgrade the group starts fresh and existing mobile history stays visible. New Home profiles inherit server instructions. Hyperbot alone decides whether work needs a teammate. Existing customized prompts are preserved. Hyperbot chooses managed roles by purpose, creates them from model-defined instructions and capabilities, and reuses them across projects. The model picks a project label when delegating. The same specialist can switch between independent native sessions within one Home generation. Reset keeps its identity and starts fresh sessions. Home can still see the public group history. Only exact version-one legacy factory prompts are retired. Each delegated specialist joins the shared Home group and can access its shared history. The adapter checks membership before sending and refreshes the Bot directory on delegation.
+The primary Bot answers simple requests directly. It can use Hyperbot's `send_bot_message` to consult an owned Bot or define a task-specific role when no suitable peer exists. Hyperbot creates and reuses the recipient and isolates project sessions by originating chat, recipient and project. The primary Bot receives the reply and answers the user. No manual Bot IDs are needed. Device grants and document approvals stay with the initiating Bot.
 
-The adapter observes the source message's public group Runs and published replies. A normal Home answer creates no team task. A teammate Run creates a task keyed by its Run ID and linked to the original input. The Home reply ends when work transfers, even when there is no public Home text. A teammate reply is attributed to its Bot ID. Direct messages to that same Bot use a separate private conversation. Private specialists and handoff summaries are never rendered. Pending turns resume from SQLite after restart. The mobile app uses its existing message.send, state.sync, activity.list and message.list methods.
+The SDK run feed attaches verified peer work to the original mobile task. Activity contains the task title and lifecycle only. Private prompts, replies and files are excluded. Opening a Bot directly starts a separate conversation. The existing message.send, state.sync, activity.list and message.list methods remain unchanged.
 
 ### SDK
 
 The server loads @hyperbot/sdk 0.0.3 or 0.0.4 from /opt/hyperbot/packages/sdk in the official runtime. For a built source tree set HYPERBOT_SDK_PATH to the absolute packages/sdk directory. This is a trusted executable dependency. An incompatible package fails startup. Standalone installations without the SDK use the v1 HTTP bridge for foreground requests.
 
-When the SDK is available the adapter follows the authorized Run and action feeds with separate SQLite checkpoints. The mobile cursor is independent. Scheduled, webhook and connector results are eligible only in the current bound private conversation for that account and Bot. Only published replies are rendered. A group handoff uses the group observer described above. Unrelated chat runs, private specialists and arbitrary groups are ignored. Pending approvals are reconciled for known mobile work. Mobile push delivery still depends on the configured gateway and registrations.
+When the SDK is available the adapter follows the authorized Run and action feeds with separate SQLite checkpoints. The mobile cursor is independent. Scheduled, webhook and connector results are eligible only in the current bound private conversation for that account and Bot. Only published replies are rendered. Unrelated chat runs, unrelated specialists and groups are ignored. Pending approvals are reconciled for known mobile work. Mobile push delivery still depends on the configured gateway and registrations.
 
 ### Cross-repository regression
 
-Build Hyperbot with automatic team support first. From this checkout run
+Build Hyperbot with private specialist support first. From this checkout run
 
 ```sh
 HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:hyperbot
@@ -76,15 +76,15 @@ HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:hyperbot
 
 The test starts the Hyperbot HTTP API, SQLite store, SDK and the adapter on ephemeral local ports.
 It sends HM-C1 messages over WebSocket with scripted model decisions, without a model key.
-It checks a task-free direct reply, specialist reuse, switching projects and resuming one after restart, a second unrelated role,
+It checks a direct reply without a peer, specialist reuse, switching projects and resuming one after restart, a second unrelated role,
 adapter restart, Home generation reset, mobile activity attribution and isolation of private history.
-For the native worker test, use a built Hyperbot checkout containing ThinkFlowLab/hyperbot#876 and its Python worker environment. The default interpreter is .venv/bin/python in that checkout. Set HYPERBOT_TEST_PYTHON to an absolute path to override it.
+For the native worker test, use a built Hyperbot checkout containing ThinkFlowLab/hyperbot#969 and its Python worker environment. The default interpreter is .venv/bin/python in that checkout. Set HYPERBOT_TEST_PYTHON to an absolute path to override it.
 
 ```sh
 HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:native
 ```
 
-This runs the real worker against a local model fixture. It checks correction of a mismatched project reference, operation replay, separation of private Bot messages from user chats and activity, reply retrieval after an adapter restart and isolation after a Home reset. Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
+This runs the real worker against a local model fixture. It checks A/B/A project switching, operation replay, separation of private Bot messages from user chats and activity, reply retrieval after an adapter restart and isolation after a Home reset. Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
 
 ### Enabled skills
 
@@ -118,10 +118,18 @@ A Bot can publish a Markdown file named `<name>.plan.md` through the approved ar
 
 On a managed, co-located Hyperbot checkout, set `DIGITALMATE_DEVICE_TOOLS=1` with the application or personal profile. Enable `read_device_city` and `read_device_calendar` through the Bot's existing tool grants or add them to `DIGITALMATE_INITIAL_TOOLS` for newly created Home Bots. Existing Bot grants stay unchanged. The extension also teaches authorized artifact writers the report and plan conventions. It loads the matching core package alongside the SDK.
 
-The managed child uses an ephemeral private Unix socket. The adapter verifies the running Bot, source message, native conversation or group ancestry, live initiating mobile session and declared device capabilities. The device controls permission. No write operation is exposed. Disconnected sessions and missing origins fail closed. Requests expire after 20 seconds. Exact call retries share a result within the 10-minute live binding. Calendar reads are bounded to 31 days and 50 entries. Returned city or event summaries are visible to the requesting model.
+The managed child uses an ephemeral private Unix socket. The adapter verifies the running Bot, source message, private conversation, live initiating mobile session and declared device capabilities. The device controls permission. No write operation is exposed. Disconnected sessions and missing origins fail closed. Requests expire after 20 seconds. Exact call retries share a result within the 10-minute live binding. Calendar reads are bounded to 31 days and 50 entries. Returned city or event summaries are visible to the requesting model.
 
 ### Direct Bot task controls
 
 New, explicitly addressed Bot conversations with a verified run and conversation ID can offer `preempt` and `retry`. Use the actions from the current task projection. Preemption checks the original run and attempt, reserves a successor before cancellation and waits for a terminal execution. Retry checks the revision of a failed or stopped task, reuses its source, quote and uploaded artifact references, and assigns a new execution to the same task. The original reply remains terminal.
 
 Poll `operation.get` for progress. A reservation survives restart. Reconciliation reuses the same dispatch key when an acknowledgement is lost. A revoked or changed target fails closed. Group handoffs, background work, legacy Home and previous context generations cannot use this direct conversation path.
+
+### Mobile search and private learning
+
+With the managed mobile extension, the dedicated `DIGITALMATE_DEEPSEEK_SEARCH_API_KEY` selects Hyperbot's native DeepSeek Search API provider. The key stays in the server environment. A chat credential does not enable search. Include `web_search` in `DIGITALMATE_INITIAL_TOOLS` only with a configured provider. Grant `fetch_webpage` independently to read public pages. Document tools use `generate_docx`, `generate_xlsx`, `generate_pptx` and `generate_pdf`.
+
+On a dedicated deployment with the owner's consent, set `DIGITALMATE_INITIAL_PERSONAL_CAPTURE=1` to opt a newly created Home Bot into private learning. Omission preserves inherited policy. Existing Bots retain their memory settings and grants. Owner exclusions still apply. Use the Hyperbot SDK to manage an existing Bot.
+
+Home uses personal memory. A reset of a chat starts a fresh project scope and preserves authorized personal preferences. Consultations do not enable memory capture on peers.
