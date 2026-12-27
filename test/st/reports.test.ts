@@ -60,3 +60,47 @@ test("explicit reports retain exact UTF-8 detail and evidence until source withd
   await assert.rejects(a.rpc("report.detail",{...detail,cursor:first.next_cursor}),/unavailable/);
   assert.equal(a.store.listObjects("a","report").length,0);
 });
+
+test("report edits check versions atomically and preserve historical bytes across failure and retry",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"dm-edit-"));
+  let a=reports(dir);
+  t.after(()=>{a.close();rmSync(dir,{recursive:true,force:true});});
+  const [row]=await a.deliver("weekly.draft.report.md","# 原标题\n已核实的事实");
+  const id={report_id:row!.objectId};
+  const get=(plan_version?:number)=>a.rpc("report.get",{...id,plan_version});
+  const original=await get();
+  const op={...id,action:"update",operation_id:crypto.randomUUID(),expected_version:1,
+    values:[{field_id:"title",kind:"text",text:"新标题"}],feedback:"请保留来源"};
+  const change=(p:Record<string,unknown>,account="a")=>a.rpc("report.change",p,account);
+  assert.equal((await change(op,"b")).error.code,"NOT_FOUND");
+  assert.equal((await change({...op,operation_id:crypto.randomUUID(),values:[]})).error.code,"INVALID_ARGUMENT");
+  const race={...op,operation_id:crypto.randomUUID()};
+  const [accepted,stale]=await Promise.all([change(op),change(race)]);
+  assert.equal(accepted.effect.plan_version,2);
+  assert.equal(stale.error.code,"STALE_TARGET");
+  assert.equal((await get()).changes.length,2);
+  await assert.rejects(change({...op,feedback:"different"}),/reused/);
+  const create=a.files.createFile;
+  a.files.createFile=()=>{throw Error("disk");};
+  const confirm={...op,action:"confirm",expected_version:2,operation_id:crypto.randomUUID()};
+  assert.equal((await change(confirm)).effect.plan_version,3);
+  assert.equal((await get()).report.status,"failed");
+  a.files.createFile=create;
+  a.close();a=reports(dir);
+  assert.deepEqual(await change(race),stale);
+  assert.deepEqual(await change(op),accepted);
+  const retry={...id,action:"retry",expected_version:3,operation_id:crypto.randomUUID()};
+  const receipt=await change(retry);
+  assert.deepEqual(await change(retry),receipt);
+  assert.equal(receipt.effect.plan_version,4);
+  const last=await get();
+  assert.equal(last.report.status,"ready");
+  assert.equal(last.previous_version,3);
+  assert.equal(last.failure,undefined);
+  assert.equal((await get(3)).failure.retryable,true);
+  assert.deepEqual(await get(1),original);
+  const file=last.report.files[0];
+  const text=a.files.getVersionBytes("a",file.file_id,file.version).bytes.toString();
+  assert.equal(text,"# 新标题\n\n已核实的事实\n\n> 请保留来源");
+  assert.equal((await change({...retry,expected_version:4,operation_id:crypto.randomUUID()})).error.code,"STALE_TARGET");
+});

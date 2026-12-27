@@ -52,6 +52,7 @@ const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
 const FILE_REF_KEYS = new Set(["file_id", "version"]);
 
 export interface MessageFileResolver {
+  createFile?: import("../files/file-service.js").FileService["createFile"];
   claimFiles(account: string, refs: FileRef[]): void;
   importOutput?(account: string, file: import("../hyperbot/client.js").OutputFile, bytes: Buffer): FileRef;
   getFileInfo(accountId: string, fileId: string, version?: string): { name: string; version: string };
