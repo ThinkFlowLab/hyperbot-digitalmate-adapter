@@ -1,3 +1,4 @@
+import { DirectControl } from "./direct-control.js";
 import { registerPlans } from "./plans.js";
 import { registerReports, withdrawReports } from "./reports.js";
 import { displayMessage } from "./message-detail.js";
@@ -66,6 +67,7 @@ export interface MessageFileResolver {
 
 export class ConversationBridge {
   deviceTools?: import("./device-tools.js").DeviceTools;
+  private readonly controls: DirectControl;
   private readonly groups: GroupObserver;
   readonly directory: BotDirectory;
   private readonly gateway: Hmc1Gateway;
@@ -105,7 +107,26 @@ export class ConversationBridge {
       (account,info)=>this.onRunCompleted?.(account,info),
       account=>this.interactionBridge?.syncInbox(account));
 
+    this.controls=new DirectControl(gateway.store,hyperbot,this.directory,(account,next)=>{
+      const {binding:b,source,run,append,retry}=next;
+      const store=gateway.store;
+      if(!retry) {
+        store.upsertObject(account,"message",source.message_id,source);
+        this.directory.add(account,source,b.task,"input");
+      }
+      const reply:Reply={send_operation_id:b.send,source_message_id:source.message_id,
+        message_id:HISTORY_PREFIX+"msg-a-"+b.run,status:"waiting"};
+      store.upsertObject(account,"reply",b.send,reply);
+      this.directory.saveTask(account,{task_id:b.task,bee_id:b.bot,title:source.text.slice(0,80)||"Task",
+        source_message_id:source.message_id,files:source.files,...(run.state==="queued"?
+          {status:"queued",available_actions:append?["cancel_queue","append_queue"]:["cancel_queue"]}:
+          {status:"running",run_id:b.run,available_actions:["steer","stop","preempt"]})});
+      const ctx=this.ensureContext(account,b.bot);
+      store.upsertObject(account,"context",ctx.context_id,{...ctx,phase:"busy"});
+    },account=>gateway.emitStateChanged(account));
+
     gateway.reconcileControl=async(account,op)=>{
+      await this.controls.resume(account,op);
       const link=gateway.store.steeringLink(account,op);
       if (!link) return;
       const entries=await hyperbot.steering(link.run,link.attempt).catch(()=>[]);
@@ -184,6 +205,7 @@ export class ConversationBridge {
   private busy(account: string, bee?: string): boolean {
     if (this.dispatching.has(this.targetKey(account, bee))) return true;
     const store = this.gateway.store;
+    if (bee && store.reservations(account).some(r=>store.direct(account,r.task)?.bot===bee)) return true;
     return store.listObjects<Reply>(account, "reply").some(({ value }) =>
       (value.status === "waiting" || value.status === "streaming") &&
       value.source_message_id && store.getObject<Message>(account, "message", value.source_message_id)?.value.bee_id === bee);
@@ -328,6 +350,9 @@ export class ConversationBridge {
         };
         this.gateway.store.upsertObject(session.accountId, "reply", opId, initialReply);
 
+        const direct=beeId && run.botId===beeId && run.conversationId===conversationId && !run.groupId;
+        if(direct) store.bindDirect(session.accountId,{task:taskId,run:run.id,chat:conversationId,
+          bot:beeId!,artifacts:artifactIds,send:opId});
         const taskObj: Task = {
           task_id: taskId,
           bee_id: beeId ?? run.botId ?? this.hyperbot.defaultBotId,
@@ -335,7 +360,7 @@ export class ConversationBridge {
           ...(run.state==="queued"?{}:{run_id:run.id}),
           source_message_id: userMessageId,
           status: run.state === "queued" ? "queued" : "running",
-          available_actions: run.state==="queued"?(append?["cancel_queue","append_queue"]:["cancel_queue"]):["steer", "stop"],
+          available_actions: run.state==="queued"?(append?["cancel_queue","append_queue"]:["cancel_queue"]):direct?["steer","stop","preempt"]:["steer", "stop"],
           files: fileRefs,
         };
         if (team) store.trackTurn({account:session.accountId,op:opId,groupId:conversationId,source:userMessageId,
@@ -451,6 +476,8 @@ export class ConversationBridge {
     files: FileRef[] = [],
   ): void {
     const store = this.gateway.store;
+    const binding=store.direct(record.account_id,record.task_id);
+    if(binding && binding.run!==record.run_id) return;
     const current = store.getObject<Reply>(record.account_id, "reply", record.send_operation_id);
     if (!current || current.deleted || !["waiting", "streaming"].includes(current.value.status)) return;
     store.transaction(() => {
@@ -511,7 +538,7 @@ export class ConversationBridge {
           ...existingTask.value,
           run_id:record.run_id,
           status: outcome === "completed" ? "succeeded" : outcome === "cancelled" ? "stopped" : "failed",
-          available_actions: [],
+          available_actions: binding && outcome!=="completed" ? ["retry"] : [],
           ...(outcome === "failed" ? { failure: errorMsg ?? "Run failed" } : {}),
         };
         this.directory.saveTask(record.account_id, updatedTask);
@@ -566,8 +593,10 @@ export class ConversationBridge {
     const work = (async () => {
       const projectedId = reply.message_id?.replace(/^bee-conversation:/,"");
       const knownRun = projectedId?.startsWith("msg-a-") ? projectedId.slice(6) : undefined;
-      const matchedTask = knownRun ? this.gateway.store.getObject<Task>(accountId,"task","task-"+knownRun)?.value :
+      const binding=knownRun?this.gateway.store.direct(accountId,knownRun,"run"):undefined;
+      const matchedTask = knownRun ? this.gateway.store.getObject<Task>(accountId,"task",binding?.task??"task-"+knownRun)?.value :
         this.gateway.store.listObjects<Task>(accountId,"task").find(r=>r.value.source_message_id===reply.source_message_id)?.value;
+      if (knownRun && matchedTask && !binding && this.gateway.store.direct(accountId,matchedTask.task_id)) return;
       const runId = matchedTask?.run_id ?? knownRun;
 
       if (runId && this.activeStreams.has(runId)) {
@@ -637,6 +666,7 @@ export class ConversationBridge {
     const pending: Array<Promise<void>> = [];
     for (const acc of accounts) {
       this.groups.resume(acc);
+      for(const r of this.gateway.store.reservations(acc)) pending.push(this.controls.resume(acc,r.op));
       for (const id of this.gateway.store.pendingReplies(acc)) pending.push(this.reconcileReply(acc,id));
     }
     if (pending.length > 0) {
@@ -667,8 +697,10 @@ export class ConversationBridge {
       if(state!=="running" && !state.startsWith("waiting")) return;
       const row=this.gateway.store.getObject<Task>(record.account_id,"task",record.task_id);
       if (!row || row.deleted || row.value.status!=="queued") return;
+      const binding=this.gateway.store.direct(record.account_id,record.task_id);
+      if(binding && binding.run!==record.run_id) return;
       this.directory.saveTask(record.account_id,{...row.value,run_id:record.run_id,
-        status:state==="running"?"running":"waiting",available_actions:["steer","stop"]});
+        status:state==="running"?"running":"waiting",available_actions:binding?["steer","stop","preempt"]:["steer","stop"]});
       this.gateway.emitStateChanged(record.account_id);
     };
     const handleEvent = (ev: HyperbotRunEvent): void => {
@@ -953,18 +985,15 @@ export class ConversationBridge {
     if (begin.kind === "replay") return begin.receipt;
 
     if (action === "preempt" || action === "retry") {
-      const fault = {
-        code: "UNSUPPORTED" as const,
-        message: `task.control action "${action}" is not supported by Hyperbot upstream`,
-        trace_id: crypto.randomUUID(),
-      };
-      this.gateway.store.saveOperationReceipt(session.accountId, {
-        operation_id: opId,
-        method: "task.control",
-        status: "rejected",
-        error: fault,
-      });
-      throw new Hmc1ProtocolError("UNSUPPORTED", fault.message, { trace_id: fault.trace_id });
+      const receipt=await this.controls.submit(session.accountId,taskId,opId,params);
+      if(receipt.status==="accepted" && receipt.progress?.phase==="successor_started") {
+        const run=receipt.progress.successor_run_id;
+        const b=run?this.gateway.store.direct(session.accountId,run,"run"):undefined;
+        const src=this.gateway.store.getObject<Reply>(session.accountId,"reply",opId)?.value.source_message_id;
+        if(b && src) this.deviceTools?.bind(b.run,{session,source:src,bot:b.bot,conversation:b.chat});
+        await this.reconcileReply(session.accountId,opId);
+      }
+      return receipt;
     }
 
     const taskRow = this.gateway.store.getObject<Task>(session.accountId, "task", taskId);
@@ -982,9 +1011,9 @@ export class ConversationBridge {
       if (taskRow.revision!==params.expected_revision || taskRow.value.status!=="queued" ||
           !taskRow.value.available_actions.includes(action) || !taskId.startsWith("task-"))
         throw new Hmc1ProtocolError("STALE_TARGET","Task no longer queued");
-      // Resolve from the authorized projection, whose stable ID encodes the
-      // native run. The public queued shape itself has no run_id.
-      const id=taskRow.value.task_id.slice(5);
+      // The public queued shape has no run_id. A retry preserves the task
+      // identity, so its native run must come from the current binding.
+      const id=this.gateway.store.direct(session.accountId,taskId)?.run??taskRow.value.task_id.slice(5);
       if (append && !(await this.hyperbot.queuedSteering()))
         throw new Hmc1ProtocolError("UNSUPPORTED","Queue steering unavailable");
       const run=await this.hyperbot.getRun(id);
@@ -1204,13 +1233,14 @@ export class ConversationBridge {
     const store = this.gateway.store;
     const account = session.accountId;
     const cleared = new Set<string>();
+    const reserved=new Set(store.reservations(account).map(r=>r.task));
     const skippedIds: string[] = [];
     const owners = new Set<string>();
     for (const id of taskIds) {
       const row = store.getObject<Task>(account, "task", id);
       if (!row || row.deleted)
         throw new Hmc1ProtocolError("NOT_FOUND", "Unknown task");
-      if (["succeeded", "failed", "stopped"].includes(row.value.status)) {
+      if (!reserved.has(id) && ["succeeded", "failed", "stopped"].includes(row.value.status)) {
         cleared.add(id);
         owners.add(row.value.bee_id);
       } else skippedIds.push(id);
@@ -1219,7 +1249,10 @@ export class ConversationBridge {
     const clearedIds = [...cleared];
     if (cleared.size) {
       withdrawReports(store,account,r=>r.task_ids.some(id=>cleared.has(id)));
-      for (const id of cleared) store.deleteObject(account, "task", id);
+      for (const id of cleared) {
+        store.deleteObject(account,"task",id);
+        store.removeDirect(account,id);
+      }
       // A shared source message or Bot is not evidence that an item belongs
       // to this task. Home and private chat messages retain their own lifecycle.
       for (const kind of ["activity", "interaction", "notification"] as const) {

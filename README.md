@@ -113,3 +113,9 @@ A Bot can publish a Markdown file named `<name>.plan.md` through the approved ar
 On a managed, co-located Hyperbot checkout, set `DIGITALMATE_DEVICE_TOOLS=1` with the application or personal profile. Enable `read_device_city` and `read_device_calendar` through the Bot's existing tool grants or add them to `DIGITALMATE_INITIAL_TOOLS` for newly created Home Bots. Existing Bot grants stay unchanged. The extension also teaches authorized artifact writers the report and plan conventions. It loads the matching core package alongside the SDK.
 
 The managed child uses an ephemeral private Unix socket. The adapter verifies the running Bot, source message, native conversation or group ancestry, live initiating mobile session and declared device capabilities. The device controls permission. No write operation is exposed. Disconnected sessions and missing origins fail closed. Requests expire after 20 seconds. Exact call retries share a result within the 10-minute live binding. Calendar reads are bounded to 31 days and 50 entries. Returned city or event summaries are visible to the requesting model.
+
+### Direct Bot task controls
+
+New, explicitly addressed Bot conversations with a verified run and conversation ID can offer `preempt` and `retry`. Use the actions from the current task projection. Preemption checks the original run and attempt, reserves a successor before cancellation and waits for a terminal execution. Retry checks the revision of a failed or stopped task, reuses its source, quote and uploaded artifact references, and assigns a new execution to the same task. The original reply remains terminal.
+
+Poll `operation.get` for progress. A reservation survives restart. Reconciliation reuses the same dispatch key when an acknowledgement is lost. A revoked or changed target fails closed. Group handoffs, background work, legacy Home and previous context generations cannot use this direct conversation path.
