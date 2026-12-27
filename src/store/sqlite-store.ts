@@ -96,6 +96,10 @@ export class AdapterStore {
         account_id TEXT NOT NULL, send_id TEXT NOT NULL, stop_id TEXT NOT NULL,
         PRIMARY KEY(account_id, send_id, stop_id)
       );
+      CREATE TABLE IF NOT EXISTS steering_links (
+        account TEXT NOT NULL, op TEXT NOT NULL, run TEXT NOT NULL, attempt INTEGER NOT NULL, native_id TEXT NOT NULL,
+        PRIMARY KEY(account,op)
+      );
       CREATE TABLE IF NOT EXISTS operations (
         account_id TEXT NOT NULL,
         operation_id TEXT NOT NULL,
@@ -322,6 +326,15 @@ export class AdapterStore {
         : {...base,status:"rejected",error:{code:"STALE_TARGET",message:"Not a Home send",trace_id:crypto.randomUUID()}});
     }
     this.db.prepare("DELETE FROM stop_intents WHERE account_id=? AND send_id=?").run(account,send);
+  }
+
+  linkSteering(account:string,op:string,run:string,attempt:number,id:string) {
+    this.db.prepare("INSERT INTO steering_links VALUES(?,?,?,?,?)").run(account,op,run,attempt,id);
+  }
+
+  steeringLink(account:string,op:string) {
+    return this.db.prepare("SELECT run,attempt,native_id FROM steering_links WHERE account=? AND op=?")
+      .get(account,op) as {run:string;attempt:number;native_id:string}|undefined;
   }
 
   saveOperationReceipt(accountId: string, receipt: Receipt): void {

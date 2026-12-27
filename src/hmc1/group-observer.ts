@@ -184,7 +184,7 @@ export class GroupObserver {
           title: prev?.value.title || input?.text?.slice(0, 80) || "Task",
           status,
           ...(status === "queued" ? {} : { run_id: run.id }),
-          available_actions: done || status === "queued" ? [] : ["stop"],
+          available_actions: done ? [] : status === "queued" ? ["cancel_queue"] : ["stop"],
           files:
             refs.get(messages.find((m) => m.runId === run.id)?.id ?? "") ?? [],
         };
