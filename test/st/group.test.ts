@@ -353,3 +353,31 @@ test("native Home streams only newer public previews and stops on handoff or fin
     assert.ok(x.store.listObjects("a","message").every(m=>!String(m.value.text).includes("Draft")));
   }
 });
+
+test("Home skips oversized public previews without losing revision order or the final answer", async t => {
+  const mock = team();
+  const x = fixture(":memory:", mock.fetchImpl);
+  t.after(() => x.close());
+  const frames: unknown[][] = [];
+  x.gateway.emitEvent = (_, event, data) => {
+    if (event === "message.delta") frames.push([data.seq, Buffer.byteLength(String(data.text))]);
+  };
+  const operation_id = crypto.randomUUID();
+  const reply = () => x.rpc("reply.get", {send_operation_id:operation_id});
+  const limit = "📚".repeat(8192);
+  mock.preview(1, limit + "a");
+  await x.send({operation_id});
+  assert.equal((await reply()).status, "waiting");
+  mock.preview(2, limit);
+  assert.equal((await reply()).status, "streaming");
+  mock.preview(4, limit + "书");
+  await reply();
+  mock.preview(3, "stale");
+  await reply();
+  mock.preview(5, "new");
+  await reply();
+  mock.completeDirect();
+  assert.equal((await reply()).status, "completed");
+  assert.deepEqual(frames, [[1,32768],[2,3]]);
+  assert.equal(x.store.getObject("a","message","answer1")?.value.text, "public");
+});
