@@ -1,3 +1,4 @@
+import { outputMedia } from "./output-media.js";
 import { maxUploadBytes, type OutputFile } from "../hyperbot/client.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -265,7 +266,7 @@ export class FileService {
   importOutput(accountId: string, file: OutputFile, bytes: Buffer) {
     const operationId = "output-" + crypto.createHash("sha256").update(JSON.stringify([file.runId,file.id])).digest("hex");
     const {receipt} = this.createFile(accountId, {
-      operationId, name:file.name, mediaType:file.mediaType, bytes, editable:false,
+      operationId, name:file.name, mediaType:outputMedia(file, bytes), bytes, editable:false,
     });
     if (receipt.status !== "accepted") throw new Error("Output is not committed");
     const {file_id,version} = receipt.effect.file as FileInfo;

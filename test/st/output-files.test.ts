@@ -42,3 +42,29 @@ test("successful private Run imports a downloadable output once, scoped to its a
   assert.throws(()=>files.getVersionBytes("b",ref.file_id,ref.version));
   assert.equal((await a.rpc("artifact.listRecent",{})).items.length,1);
 });
+
+test("native downloads require exact length and allow retry after short or overflowing reads",async()=>{
+  const artifact={id:"art",runId:"r",name:"result.csv",mediaType:"text/plain",size:3};
+  let body="ab";
+  const client=new HyperbotClient({apiUrl:"http://local",fetchImpl:async()=>new Response(body)});
+  const read=()=>client.downloadOutput(artifact,AbortSignal.timeout(1000));
+  await assert.rejects(read(),/Incomplete output/);
+  body="abcd";
+  await assert.rejects(read(),/Invalid output length/);
+  body="a,b";
+  assert.equal((await read()).toString(),body);
+});
+
+test("mobile file hints require matching bytes and preserve opaque downloads",async()=>{
+  const {outputMedia}=await import("../../src/files/output-media.js");
+  const opaque="application/octet-stream";
+  const infer=(name:string,bytes:Buffer,mediaType=opaque)=>outputMedia({name,mediaType,id:"a",runId:"r",size:bytes.length},bytes);
+  assert.equal(infer("EXAMPLE.CSV",Buffer.from("城市,金额\n北京,2"),"text/plain"),"text/csv");
+  assert.equal(infer("binary.csv",Buffer.from([255])),opaque);
+  assert.equal(infer("raw.md",Buffer.of(0)),opaque);
+  assert.equal(infer("notes.txt",Buffer.from("text")),"text/plain");
+  assert.equal(infer("index.html",Buffer.from("<script>")),opaque);
+  assert.equal(infer("renamed.pdf",Buffer.from("text")),opaque);
+  assert.equal(infer("broken.pdf",Buffer.from("%PDF-1.6\n")),opaque);
+  assert.equal(infer("renamed.docx",Buffer.from("not a ZIP")),opaque);
+});

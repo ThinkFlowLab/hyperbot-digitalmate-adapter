@@ -1,7 +1,8 @@
 import { mobileRpc } from "./mobile-rpc.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -46,6 +47,12 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     }
     const result = messages.at(-1);
     const feedback = result.role === "tool" ? result.content : "";
+    if (action === "pdf" || action === "csv" || action === "docx") {
+      if (feedback) return respond("done");
+      if (action === "pdf") return call("generate_pdf",{filename:"工作.pdf",text:"内容 "+alpha});
+      if (action === "docx") return call("generate_docx",{filename:"work.docx",blocks:[{type:"paragraph",text:beta}]});
+      return call("save_text_artifact",{name:"table.csv",format:"text",text:"标题,金额\n"+beta+",10.20"});
+    }
     if (action === "send") {
       if (feedback) return respond(feedback.includes("receipt") ? "submitted" : "missing");
       return call("send_bot_message", {bot_id:id, project:alpha, message:note, artifact_ids:[]});
@@ -73,7 +80,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     process.env.HYPERBOT_TEST_PYTHON, {cwd});
   const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), {HYPERBOT_PROFILE:"application"}, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
-  const config = loadConfig({DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
+  const config = loadConfig({DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
   let app, ws;
@@ -162,4 +169,49 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   assert.ok(!observations.at(-1).includes(delivered));
   await send("old","beebou","isolated");
   assert.equal((await client.listBots()).length,2);
+  for (const [kind, mime] of [["pdf","application/pdf"],["csv","text/csv"],
+    ["docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
+    action = kind;
+    const before = (await history({})).length;
+    await rpc("message.send",{text:"create "+kind,operation_id:randomUUID()});
+    let answered = false, file;
+    for (let i=0; i<160; i++) {
+      const changes = (await rpc("state.sync")).changes;
+      const ask = changes.find(c=>c.kind==="interaction" && c.value?.status==="open");
+      if (ask && !answered) {
+        const answer = {interaction_id:ask.value.interaction_id,expected_revision:ask.revision,
+          answer:{kind:"approval",approved:true},operation_id:randomUUID()};
+        const receipt = await rpc("interaction.answer",answer);
+        assert.equal(receipt.status,"accepted");
+        assert.deepEqual(await rpc("interaction.answer",answer),receipt);
+        answered = true;
+      }
+      file = (await history({})).slice(before).find(m=>m.files?.length)?.files[0];
+      if (file) break;
+      await sleep(100);
+    }
+    assert.ok(answered && file,"approved "+kind+" was not delivered");
+    const info = await rpc("file.transfer.info",file);
+    assert.equal(info.media_type,mime);
+    const chunks = [];
+    let offset = 0, hash;
+    while (offset < info.size_bytes) {
+      const page = await rpc("file.transfer.read",{...file,offset});
+      assert.equal(page.media_type,mime);
+      const bytes = Buffer.from(page.data,"base64");
+      assert.ok(bytes.length);
+      chunks.push(bytes);
+      offset += bytes.length;
+      hash ??= page.sha256;
+      assert.equal(page.sha256,hash);
+    }
+    const raw = Buffer.concat(chunks);
+    assert.equal(raw.length,info.size_bytes);
+    assert.equal(createHash("sha256").update(raw).digest("hex"),hash);
+    if (kind==="pdf") execFileSync(process.env.HYPERBOT_TEST_PYTHON, ["-c",
+      "from pypdfium2 import PdfDocument;import sys; assert sys.argv[1] in PdfDocument(sys.stdin.buffer.read())[0].get_textpage().get_text_range()",alpha], {input:raw});
+    if (kind==="csv") assert.equal(raw.toString(),"标题,金额\n"+beta+",10.20");
+    if (kind==="docx") execFileSync(process.env.HYPERBOT_TEST_PYTHON, ["-c",
+      "from zipfile import ZipFile;from io import BytesIO;import sys;assert sys.argv[1].encode() in ZipFile(BytesIO(sys.stdin.buffer.read())).read('word/document.xml')",beta],{input:raw});
+  }
 });
