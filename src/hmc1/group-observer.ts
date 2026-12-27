@@ -139,6 +139,8 @@ export class GroupObserver {
     const terminal = TERMINAL_RUN_STATES.has(root.state);
     const settled =
       terminal && others.every((r) => TERMINAL_RUN_STATES.has(r.state));
+    const append=others.some(r=>r.state==="queued") && await this.client.queuedSteering();
+    if (this.closed) return true;
     const before = store.getLatestRevision(a);
     const answer = messages.find((m) => m.runId === root.id);
     const outcome =
@@ -184,7 +186,7 @@ export class GroupObserver {
           title: prev?.value.title || input?.text?.slice(0, 80) || "Task",
           status,
           ...(status === "queued" ? {} : { run_id: run.id }),
-          available_actions: done ? [] : status === "queued" ? ["cancel_queue"] : ["stop"],
+          available_actions: done ? [] : status === "queued" ? (append?["cancel_queue","append_queue"]:["cancel_queue"]) : ["stop"],
           files:
             refs.get(messages.find((m) => m.runId === run.id)?.id ?? "") ?? [],
         };

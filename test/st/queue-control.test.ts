@@ -54,3 +54,33 @@ test("steering only becomes applied on an exact native receipt after restart",as
   assert.equal(await phase(),"applied");
   assert.equal((await a.rpc("task.control",op)).progress.phase,"applied");
 });
+
+test("append_queue negotiates queue-only admission and refuses to steer a picked-up run",async t=>{
+  let supported=false,picked=false,calls=0;
+  const a=fixture(":memory:",async (input,init)=>{
+    const url=new URL(String(input));
+    if(url.pathname==="/v1/capabilities") return Response.json({features:supported?["queue-only-steering"]:["run-steering"]});
+    if(url.pathname==="/v1/runs/run")return Response.json({id:"run",botId:"worker",state:"queued",attempt:0});
+    assert.equal(url.pathname,"/v1/runs/run/steering");
+    const receipt={runId:"run",attempt:0,id:"native"};
+    if (init?.method==="GET") return Response.json([{...receipt,status:"not_received"}]);
+    assert.deepEqual(JSON.parse(String(init?.body)),{text:"Update",onlyIfQueued:true,expectedAttempt:0});
+    calls++;
+    return picked ? new Response("",{status:409}) : Response.json({...receipt,status:"pending"});
+  });
+  t.after(()=>a.close());
+  const {revision}=a.store.upsertObject("a","task",task.task_id,{...task,available_actions:["append_queue","cancel_queue"]});
+  const op={operation_id:crypto.randomUUID(),action:"append_queue",task_id:task.task_id,text:"Update",expected_revision:revision};
+  const fresh=()=>a.rpc("task.control",{...op,operation_id:crypto.randomUUID()});
+  await assert.rejects(fresh(),/unavailable/);
+  assert.equal(calls,0);
+  supported=true;
+  picked=true;
+  await assert.rejects(fresh(),/Queue changed/);
+  picked=false;
+  const result=await a.rpc("task.control",op);
+  assert.equal(result.progress.phase,"pending_apply");
+  assert.deepEqual(await a.rpc("task.control",op),result);
+  assert.equal(calls,2);
+  assert.equal((await a.rpc("operation.get",{operation_id:op.operation_id})).progress.phase,"unapplied");
+});
