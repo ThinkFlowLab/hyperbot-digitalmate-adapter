@@ -101,3 +101,5 @@ Set `DIGITALMATE_DIAGNOSTICS=1` only for consenting deployments. The mobile app 
 ### Versioned mobile reports
 
 The public delivery path accepts explicitly designated Markdown report files from native Bots. Use the approved `save_text_artifact` tool with format `markdown` and an output name ending in `.report.md` for a final report or `.draft.report.md` for a draft. Ordinary replies, user uploads, private coordination and unrelated files stay outside the report catalog. The first heading supplies the title. Reports up to 1 MiB retain the exact delivered source version as file evidence. Detail pages are UTF-8 aligned and limited to 32 KiB. Clearing the source history or associated task withdraws the report from sync and all subsequent reads.
+
+The built-in Markdown report owner accepts a single required title field and optional feedback. Updates preserve immutable versions. Confirmation renders the source with the selected title and appends the feedback as quoted notes. A failed file write can be retried against the failed version. This renderer does not reinterpret feedback through a model. Each operation is bound to the signed-in account and exact payload.

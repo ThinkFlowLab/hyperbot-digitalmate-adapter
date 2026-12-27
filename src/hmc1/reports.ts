@@ -1,10 +1,11 @@
+import { documentOperation } from "./document-operation.js";
 import { isUtf8 } from "node:buffer";
 import type { AdapterStore } from "../store/sqlite-store.js";
 import type { MessageFileResolver } from "./conversation-bridge.js";
 import type { Hmc1Gateway } from "./transport.js";
 import type { Message, FileRef } from "./types.js";
 import { endOfPage, textBytes } from "./message-detail.js";
-import { assertNoUnknownKeys, hashPayload, Hmc1ProtocolError, isValidId } from "./validation.js";
+import { assertNoUnknownKeys, hashPayload, isPlainObject, Hmc1ProtocolError, isValidId } from "./validation.js";
 
 type Report = {report_id:string;source_message_id:string;task_ids:string[];plan_version:number;
   title:string;status:"ready"|"awaiting_confirmation"|"failed";files:FileRef[]};
@@ -50,6 +51,8 @@ function paging(account:string,label:string,doc:Delivery,cursor:unknown,length:n
 
 export function registerReports(gateway:Hmc1Gateway,files:MessageFileResolver) {
   const {store}=gateway;
+  if (files.createFile) gateway.registerMethod("report.change",(p,s)=>
+    documentOperation(gateway,s.accountId,"report.change",p,()=>change(store,files,s.accountId,p)));
   gateway.registerMethod("report.get",(p,s)=>{
     assertNoUnknownKeys(p,new Set(["report_id","plan_version"]),"report.get");
     return lookup(store,s.accountId,p.report_id,p.plan_version).version;
@@ -61,6 +64,7 @@ export function registerReports(gateway:Hmc1Gateway,files:MessageFileResolver) {
     if (!doc.version.detail_ids.includes(p.detail_id)) return missing();
     const bytes=Buffer.from(doc.body);
     const page=paging(s.accountId,p.detail_id,doc,p.cursor,bytes.length);
+    if ((bytes[page.start]! & 0xc0)===0x80) throw new Hmc1ProtocolError("CURSOR_EXPIRED","Invalid detail boundary");
     const end=endOfPage(bytes,page.start,textBytes);
     return {content_type:"text/markdown",text:bytes.toString("utf8",page.start,end),next_cursor:page.next(end)};
   });
@@ -105,4 +109,55 @@ export function registerReports(gateway:Hmc1Gateway,files:MessageFileResolver) {
       store.upsertObject(account,"report",report_id,report);
     }
   };
+}
+
+function change(store:AdapterStore,files:MessageFileResolver,account:string,p:Record<string,unknown>) {
+  const {report_id,expected_version,action,values,feedback}=p;
+  const retry=action==="retry";
+  const keys=["operation_id","report_id","expected_version","action"];
+  assertNoUnknownKeys(p,new Set(retry?keys:[...keys,"values","feedback"]),"report.change");
+  if (!isValidId(report_id)||!positive(expected_version)||(!retry&&action!=="update"&&action!=="confirm")) return invalid();
+  const doc=lookup(store,account,report_id);
+  const {report,plan}=doc.version;
+  if (report.plan_version!==expected_version || report.status!==(retry?"failed":"awaiting_confirmation"))
+    throw new Hmc1ProtocolError("STALE_TARGET","Report is no longer editable");
+  const plan_version=expected_version+1;
+  const changes:Version["changes"]=[];
+  if (!retry) {
+    if (!Array.isArray(values)||values.length!==1||!isPlainObject(values[0])||
+        typeof feedback!=="string"||Buffer.byteLength(feedback)>8192) return invalid();
+    const item=values[0];
+    assertNoUnknownKeys(item,new Set(["field_id","kind","text"]),"title");
+    if (item.kind!=="text"||item.field_id!=="title"||typeof item.text!=="string"||
+        !item.text.trim()||item.text.length>160||/[\x00-\x1f]/.test(item.text)) return invalid();
+    if (plan.title!==item.text) changes.push({field:"title",before:plan.title,after:item.text});
+    if (plan.feedback!==feedback) changes.push({field:"feedback",before:plan.feedback,after:feedback});
+    plan.title=report.title=item.text;
+    plan.values=[{field_id:"title",kind:"text",text:item.text}];
+    plan.feedback=feedback;
+  }
+  doc.version={...doc.version,previous_version:expected_version,changes};
+  report.plan_version=plan_version;
+  if (action!=="update") {
+    // The local Markdown owner renders the authorized source with the approved
+    // title and verbatim user notes. No chat turn or delegated work is invented.
+    const original=doc.body.replace(/^# [^\n]*\n?/,"");
+    const notes=plan.feedback ? "\n\n"+plan.feedback.split(/\r?\n/).map(line=>"> "+line).join("\n") : "";
+    const bytes=Buffer.from("# "+plan.title+"\n\n"+original+notes);
+    try {
+      const result=files.createFile!(account,{operationId:"report-"+hashPayload([report_id,plan_version]),
+        name:doc.name.replace(/\.draft\.report\.md$/i,".md"),mediaType:"text/markdown",bytes,editable:false});
+      if (result.receipt.status!=="accepted") throw Error("File not committed");
+      const {file_id,version}=result.receipt.effect.file as FileRef;
+      report.files=[{file_id,version}];
+      report.status="ready";
+      delete doc.version.failure;
+    } catch {
+      report.status="failed";
+      doc.version.failure={category:"service",message:"Report file unavailable",retryable:true,trace_id:crypto.randomUUID()};
+    }
+  }
+  store.appendDocument(account,"report",report_id,plan_version,doc);
+  store.upsertObject(account,"report",report_id,report);
+  return {kind:"report",report_id,plan_version};
 }
