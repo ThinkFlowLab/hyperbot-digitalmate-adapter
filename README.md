@@ -85,3 +85,7 @@ HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot pnpm run test:native
 ```
 
 This runs the real worker against a local model fixture. It checks correction of a mismatched project reference, operation replay, separation of private Bot messages from user chats and activity, reply retrieval after an adapter restart and isolation after a Home reset. Use a real model on the HarmonyOS emulator separately to check delegation decisions and rendering.
+
+### Enabled skills
+
+`skill.list` reads native skill metadata for the current Home binding. It needs a server with the scoped Bot skills API. Until that chat exists, during reset, or if the upstream cannot prove access, the response is `UNAVAILABLE`. Listing never provisions a Bot, creates a chat or runs a skill. A verified empty catalog returns an empty list. Native packages without DigitalMate display data use their skill name and revision. No prompt, path, tool schema or internal grant is sent to the phone.

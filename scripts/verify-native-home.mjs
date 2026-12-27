@@ -73,7 +73,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     process.env.HYPERBOT_TEST_PYTHON, {cwd});
   const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), {HYPERBOT_PROFILE:"application"}, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
-  const config = loadConfig({HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
+  const config = loadConfig({DIGITALMATE_INITIAL_TOOLS:"ask_user,save_text_artifact,get_utc_time,generate_docx", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
   let app, ws;
@@ -87,7 +87,8 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
     app = await createAdapterServer({config}).start();
     ws = new WebSocket("ws://127.0.0.1:" + app.port + "/digitalmate/ws");
     await once(ws, "open");
-    await rpc("session.open", {device_capabilities:[]});
+    const opened = await rpc("session.open", {device_capabilities:[]});
+    assert.ok(opened.features.includes("skills"));
     await rpc("state.sync");
   }
   const history = async target => (await rpc("message.list",target)).messages;
@@ -110,6 +111,11 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   };
   await start();
   const published = await send("first","bee",delivered);
+  const catalog = (await rpc("skill.list", {})).skills;
+  const doc = catalog.find(s => s.skill_id === "docx");
+  assert.ok(doc?.version);
+  assert.deepEqual(Object.keys(doc).sort(), ["capabilities","skill_id","title","version"]);
+  assert.ok(!catalog.some(s => s.skill_id === "xlsx"));
   first = published.message_id;
   id = published.author_bee_id;
   assert.ok(first && id);
