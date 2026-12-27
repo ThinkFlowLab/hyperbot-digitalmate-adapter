@@ -1,3 +1,5 @@
+import { registerPlans } from "./plans.js";
+import { registerReports, withdrawReports } from "./reports.js";
 import { displayMessage } from "./message-detail.js";
 import { registerSkills } from "./skills.js";
 import { notifyReply, registerNotifications } from "./notifications.js";
@@ -51,6 +53,7 @@ const TASK_CLEAR_KEYS = new Set(["operation_id", "task_ids"]);
 const FILE_REF_KEYS = new Set(["file_id", "version"]);
 
 export interface MessageFileResolver {
+  createFile?: import("../files/file-service.js").FileService["createFile"];
   claimFiles(account: string, refs: FileRef[]): void;
   importOutput?(account: string, file: import("../hyperbot/client.js").OutputFile, bytes: Buffer): FileRef;
   getFileInfo(accountId: string, fileId: string, version?: string): { name: string; version: string };
@@ -62,6 +65,7 @@ export interface MessageFileResolver {
 }
 
 export class ConversationBridge {
+  deviceTools?: import("./device-tools.js").DeviceTools;
   private readonly groups: GroupObserver;
   readonly directory: BotDirectory;
   private readonly gateway: Hmc1Gateway;
@@ -77,6 +81,9 @@ export class ConversationBridge {
 
   setFileResolver(resolver: MessageFileResolver): void {
     this.fileResolver = resolver;
+    const report = registerReports(this.gateway,resolver);
+    const plan = registerPlans(this.gateway,resolver);
+    this.groups.onDelivery = (account,msg) => {report(account,msg);plan(account,msg);};
   }
 
   setInteractionBridge(bridge: InteractionBridge): void {
@@ -353,6 +360,8 @@ export class ConversationBridge {
       });
       this.gateway.emitStateChanged(session.accountId);
 
+      if (run.botId) this.deviceTools?.bind(run.id,{session,source:userMessageId,bot:run.botId,
+        ...(team?{group:conversationId}:{conversation:conversationId})});
       if (beeId) store.finishStops(session.accountId, opId, false);
       if (store.pendingStops(session.accountId, opId).length) {
         await this.applyStops(reqRecord);
@@ -452,6 +461,7 @@ export class ConversationBridge {
           task_id: record.task_id,
         };
         this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
+        this.groups.onDelivery?.(record.account_id,assistantMsg);
         published = assistantMsg;
         this.directory.add(record.account_id,assistantMsg,record.task_id,"report");
       }
@@ -1060,6 +1070,7 @@ export class ConversationBridge {
     if (this.busy(session.accountId, beeId)) throw new Hmc1ProtocolError("BUSY", "Reply still pending");
     if (targetIdx !== msgs.length - 1) throw new Hmc1ProtocolError("STALE_TARGET", "Newer messages exist");
     const ids = new Set(msgs.map((row) => row.objectId));
+    withdrawReports(this.gateway.store,session.accountId,r=>ids.has(r.source_message_id));
     for (const { objectId, value } of this.gateway.store.listObjects<Reply>(session.accountId, "reply")) {
       if (value.source_message_id && ids.has(value.source_message_id)) {
         this.gateway.store.deleteObject(session.accountId, "reply", objectId);
@@ -1132,6 +1143,7 @@ export class ConversationBridge {
 
     const clearedIds = [...cleared];
     if (cleared.size) {
+      withdrawReports(store,account,r=>r.task_ids.some(id=>cleared.has(id)));
       for (const id of cleared) store.deleteObject(account, "task", id);
       // A shared source message or Bot is not evidence that an item belongs
       // to this task. Home and private chat messages retain their own lifecycle.

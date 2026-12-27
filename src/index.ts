@@ -1,7 +1,14 @@
+import { mobileProfile } from "./hyperbot/mobile-profile.js";
 import { loadConfig } from "./config.js";
 import { createAdapterServer } from "./server.js";
 
 async function main(): Promise<void> {
+  if(process.env.DIGITALMATE_DEVICE_TOOLS==="1") {
+    if (!process.env.HYPERBOT_START_COMMAND) throw Error("Automatic mobile tool setup requires a managed Hyperbot child");
+    const profile=mobileProfile(process.env);
+    Object.assign(process.env,profile.env);
+    process.once("exit",profile.close);
+  }
   const config = loadConfig();
   const adapter = createAdapterServer({ config });
   const running = await adapter.start();

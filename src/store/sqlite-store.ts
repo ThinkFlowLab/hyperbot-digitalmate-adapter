@@ -62,6 +62,11 @@ export class AdapterStore {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS document_versions (
+        account_id TEXT NOT NULL, kind TEXT NOT NULL, document_id TEXT NOT NULL,
+        version INTEGER NOT NULL, content TEXT NOT NULL,
+        PRIMARY KEY(account_id, kind, document_id, version)
+      );
       CREATE TABLE IF NOT EXISTS mobile_metrics (
         account_id TEXT NOT NULL, trace_digest TEXT NOT NULL, content_digest TEXT NOT NULL,
         measurements TEXT NOT NULL, PRIMARY KEY(account_id, trace_digest)
@@ -169,6 +174,17 @@ export class AdapterStore {
 
   advanceFeed(account:string,feed:string,position:number) {
     this.db.prepare("INSERT INTO feed_positions VALUES(?,?,?) ON CONFLICT(account,feed) DO UPDATE SET position=max(position,excluded.position)").run(account,feed,position);
+  }
+
+  appendDocument(account:string, kind:"report"|"plan", id:string, version:number, content:unknown) {
+    this.db.prepare("INSERT INTO document_versions VALUES(?,?,?,?,?)")
+      .run(account,kind,id,version,JSON.stringify(content));
+  }
+
+  document<T>(account:string, kind:"report"|"plan", id:string, version:number):T|undefined {
+    const row=this.db.prepare("SELECT content FROM document_versions WHERE account_id=? AND kind=? AND document_id=? AND version=?")
+      .get(account,kind,id,version);
+    return row ? JSON.parse(String(row.content)) as T : undefined;
   }
 
   recordMetrics(account:string, rows:{id:string;digest:string;measurements:string}[]) {

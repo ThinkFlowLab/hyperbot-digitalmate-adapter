@@ -97,3 +97,19 @@ This runs the real worker against a local model fixture. It checks correction of
 ### Mobile diagnostics
 
 Set `DIGITALMATE_DIAGNOSTICS=1` only for consenting deployments. The mobile app also controls submission for the signed-in account. Disabled by default. The local SQLite sink keeps the latest 1,000 distinct turn samples per account with numeric measurements, stream flags and deduplication digests. It never forwards samples. Within that window, retries are idempotent and changed samples with the same trace ID reject the entire batch. The trace reader requires a visible task and its exact native run. It returns partial timing spans when available. Model inputs, outputs, tool arguments and unobserved metrics are excluded.
+
+### Versioned mobile reports
+
+The public delivery path accepts explicitly designated Markdown report files from native Bots. Use the approved `save_text_artifact` tool with format `markdown` and an output name ending in `.report.md` for a final report or `.draft.report.md` for a draft. Ordinary replies, user uploads, private coordination and unrelated files stay outside the report catalog. The first heading supplies the title. Reports up to 1 MiB retain the exact delivered source version as file evidence. Detail pages are UTF-8 aligned and limited to 32 KiB. Clearing the source history or associated task withdraws the report from sync and all subsequent reads.
+
+The built-in Markdown report owner accepts a single required title field and optional feedback. Updates preserve immutable versions. Confirmation renders the source with the selected title and appends the feedback as quoted notes. A failed file write can be retried against the failed version. This renderer does not reinterpret feedback through a model. Each operation is bound to the signed-in account and exact payload.
+
+### Mobile plans
+
+A Bot can publish a Markdown file named `<name>.plan.md` through the approved artifact tool. The first level-one heading gives the title, introductory text gives the goal and Markdown checklist items give ordered stages. Limit the file to 32 KiB and 100 stages. The public author determines the Bot identity. Home replies without a Bot origin cannot create a plan. The plan ledger retains the exact product version and checks availability on read. Marking a plan complete records the user's decision and leaves the underlying task and checklist history intact.
+
+### Optional native mobile read tools
+
+On a managed, co-located Hyperbot checkout, set `DIGITALMATE_DEVICE_TOOLS=1` with the application or personal profile. Enable `read_device_city` and `read_device_calendar` through the Bot's existing tool grants or add them to `DIGITALMATE_INITIAL_TOOLS` for newly created Home Bots. Existing Bot grants stay unchanged. The extension also teaches authorized artifact writers the report and plan conventions. It loads the matching core package alongside the SDK.
+
+The managed child uses an ephemeral private Unix socket. The adapter verifies the running Bot, source message, native conversation or group ancestry, live initiating mobile session and declared device capabilities. The device controls permission. No write operation is exposed. Disconnected sessions and missing origins fail closed. Requests expire after 20 seconds. Exact call retries share a result within the 10-minute live binding. Calendar reads are bounded to 31 days and 50 entries. Returned city or event summaries are visible to the requesting model.
