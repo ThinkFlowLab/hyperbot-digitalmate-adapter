@@ -68,3 +68,31 @@ test("message detail rejects stale, invisible, user, malformed and misaligned re
   a.store.deleteObject("a","message",id);
   await assert.rejects(read({cursor:first.next_cursor}),/unavailable/);
 });
+
+test("direct live frames stay within the UTF-8 limit and preserve a larger final answer", async t => {
+  const x = fixture();
+  t.after(() => x.close());
+  const frames: unknown[][] = [];
+  x.gateway.emitEvent = (_, event, data) => {
+    if (event === "message.delta") frames.push([data.seq, Buffer.byteLength(String(data.text))]);
+  };
+  const limit = "📚".repeat(8192);
+  const full = limit + "文";
+  x.client.streamRunEvents = async (runId, {onEvent}) => {
+    let next = 0;
+    for (const delta of [limit, "文", "尾", null, "ok", null, full, null]) {
+      onEvent({runId, id:++next, type:"run.output_changed", change:{revision:next, delta}});
+    }
+    onEvent({runId, id:++next, type:"run.state_changed", state:"succeeded"});
+  };
+  const operation_id = crypto.randomUUID();
+  await x.send({operation_id});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(frames, [[1,textBytes],[2,2]]);
+  const message = (await x.rpc("message.list", {})).messages.find((m: {text_ref?:string}) => m.text_ref);
+  assert.ok(message);
+  const args = {message_id:message.message_id, text_ref:message.text_ref};
+  const first = await x.rpc("message.detail", args);
+  const tail = await x.rpc("message.detail", {...args,cursor:first.next_cursor});
+  assert.equal(first.text + tail.text, full);
+});

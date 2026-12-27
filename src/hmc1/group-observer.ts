@@ -1,3 +1,4 @@
+import { textBytes } from "./message-detail.js";
 import { notifyReply } from "./notifications.js";
 import {
   TERMINAL_RUN_STATES,
@@ -115,14 +116,20 @@ export class GroupObserver {
         && reply.value.source_message_id === source && reply.value.message_id && root.outputPreview
         && typeof root.outputRevision === "number" && Number.isSafeInteger(root.outputRevision)) {
       if (root.outputRevision > (previous?.revision ?? 0)) {
-        const seq = (previous?.seq ?? 0) + 1;
-        this.previews.set(t.root, {revision:root.outputRevision, seq, growing:true});
-        if (reply.value.status === "waiting") {
-          store.upsertObject(a, "reply", op, {...reply.value, status:"streaming"});
+        // Even a suppressed revision supersedes older snapshots. Only frames
+        // actually sent advance the mobile sequence or start streaming.
+        const preview = {revision:root.outputRevision, seq:previous?.seq ?? 0, growing:false};
+        this.previews.set(t.root, preview);
+        if (Buffer.byteLength(root.outputPreview) <= textBytes) {
+          preview.growing = true;
+          const seq = ++preview.seq;
+          if (reply.value.status === "waiting") {
+            store.upsertObject(a, "reply", op, {...reply.value, status:"streaming"});
+          }
+          this.gateway.emitEvent(a, "message.delta", {
+            message_id:reply.value.message_id, send_operation_id:op, seq, text:root.outputPreview,
+          });
         }
-        this.gateway.emitEvent(a, "message.delta", {
-          message_id:reply.value.message_id, send_operation_id:op, seq, text:root.outputPreview,
-        });
       }
 
     }

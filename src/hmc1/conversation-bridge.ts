@@ -1,7 +1,7 @@
 import { DirectControl } from "./direct-control.js";
 import { registerPlans } from "./plans.js";
 import { registerReports, withdrawReports } from "./reports.js";
-import { displayMessage } from "./message-detail.js";
+import { displayMessage, textBytes } from "./message-detail.js";
 import { registerSkills } from "./skills.js";
 import { notifyReply, registerNotifications } from "./notifications.js";
 import { GroupObserver } from "./group-observer.js";
@@ -729,6 +729,9 @@ export class ConversationBridge {
         if (draftText.length > 0) {
           lastNonEmptyDraftText = draftText;
         }
+        // Keep the full generation for final publication and message.detail.
+        // Never send a clipped draft or allocate a sequence for a skipped frame.
+        if (draftText.length > textBytes || Buffer.byteLength(draftText) > textBytes) return;
         seq++;
 
         const streamingReply: Reply = {
