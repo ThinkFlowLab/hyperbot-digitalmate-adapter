@@ -217,6 +217,7 @@ export class Hmc1Gateway {
     session.timeZone = validated.time_zone;
     session.clientFeatures = new Set(validated.client_features ?? []);
     session.negotiatedFeatures = new Set(this.supportedFeatures);
+    if (!this.methods.has("push.register") || !this.methods.has("push.revoke")) session.negotiatedFeatures.delete("harmony_push");
     if (this.methods.has("plan.complete")) session.negotiatedFeatures.add("plans");
     if (this.methods.has("report.change")) session.negotiatedFeatures.add("reports");
     if (this.methods.has("diagnostic.trace") && this.methods.has("diagnostic.submit")) session.negotiatedFeatures.add("diagnostics");

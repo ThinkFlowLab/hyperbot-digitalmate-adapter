@@ -63,6 +63,8 @@ function spawnAdapter(port: number, workspaceDir: string, hbPort: number): Child
       DIGITALMATE_WORKSPACE: workspaceDir,
       API_BASE: "http://127.0.0.1:4000/v1",
       API_KEY: "sk-wal-test",
+      DIGITALMATE_PUSH_ORIGIN: `http://127.0.0.1:${hbPort}`,
+      DIGITALMATE_ALLOW_INSECURE_PUSH_LOCALHOST: "1",
       HYPERBOT_API_URL: `http://127.0.0.1:${hbPort}`,
     },
     stdio: "pipe",
@@ -137,8 +139,8 @@ test("[E2E] SQLite WAL durability, concurrent writes, SIGTERM checkpoint, PRAGMA
 
     await rpc1("push.register", {
       instance_id: "wal-phone",
-      token: "tok-wal-1",
-      profile_id: "p1",
+      token: "tok-wal-test-0001",
+      profile_id: "profile-1",
       generation: 1,
     });
 

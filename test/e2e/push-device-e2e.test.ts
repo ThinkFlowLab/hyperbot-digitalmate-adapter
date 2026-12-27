@@ -134,8 +134,8 @@ test("[E2E] Push triggers on pending approval & run completion + reverse device.
     await rpc("session.open", { device_capabilities: ["city.read"] });
     await rpc("push.register", {
       instance_id: "harmony-phone-1",
-      token: "hms-token-123",
-      profile_id: "default",
+      token: "hms-token-fixture-123",
+      profile_id: "default-test",
       generation: 1,
     });
 

@@ -78,9 +78,9 @@ test("[ST] Push registration persistence, retry/dedup across restarts, and conne
     await rpc("session.open", { device_capabilities: [] });
 
     const reg = await rpc("push.register", {
-      instance_id: "phone-1",
+      instance_id: "phone-001",
       token: "hms-push-token-xyz",
-      profile_id: "prof-1",
+      profile_id: "profile-1",
       generation: 1,
     });
     assert.equal((reg.result as Record<string, unknown>).status, "registered");

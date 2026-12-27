@@ -101,24 +101,31 @@ export class PushService {
       );
     `);
 
-    options.gateway.registerMethod("push.register", (p, s) => this.handlePushRegister(p, s));
+    // Revocation must still be possible after the delivery gateway goes offline.
     options.gateway.registerMethod("push.revoke", (p, s) => this.handlePushRevoke(p, s));
+    if (this.pushOrigin) options.gateway.registerMethod("push.register", (p, s) => this.handlePushRegister(p, s));
+  }
+
+  private validateDevice(params: Record<string, unknown>, requireProfile: boolean) {
+    if (!isValidId(params.instance_id) || params.instance_id.length < 8)
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid push instance");
+    const profile = params.profile_id;
+    if ((requireProfile || profile !== undefined) &&
+        (!isValidId(profile) || profile.length < 8 || profile.length > 64))
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid push profile");
+    if (typeof params.generation !== "number" || !Number.isSafeInteger(params.generation) || params.generation < 1)
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid push generation");
+    return { instance:params.instance_id, generation:params.generation, profile:typeof profile==="string"?profile:"" };
   }
 
   private handlePushRegister(params: Record<string, unknown>, session: Hmc1Session) {
     assertNoUnknownKeys(params, PUSH_REGISTER_KEYS, "push.register");
-    if (!isValidId(params.instance_id) || !isValidId(params.profile_id)) {
-      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "instance_id and profile_id must be valid IDs");
-    }
-    if (typeof params.token !== "string" || params.token.trim() === "") {
-      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "token must be a non-empty string");
-    }
-    if (typeof params.generation !== "number" || !Number.isInteger(params.generation) || params.generation < 0) {
-      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "generation must be a non-negative integer");
-    }
+    const { instance, generation, profile } = this.validateDevice(params, true);
+    const token = params.token;
+    if (typeof token !== "string" || !token.trim() || token.length < 16 || token.length > 4096)
+      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid push token");
 
-    const now = Date.now();
-    this.db
+    const result = this.db
       .prepare(
         `INSERT INTO push_registrations (account_id, instance_id, token, profile_id, generation, revoked, updated_at_ms)
          VALUES (?, ?, ?, ?, ?, 0, ?)
@@ -128,9 +135,18 @@ export class PushService {
            generation = excluded.generation,
            revoked = 0,
            updated_at_ms = excluded.updated_at_ms
-         WHERE excluded.generation >= push_registrations.generation`,
+         WHERE excluded.generation > push_registrations.generation`,
       )
-      .run(session.accountId, params.instance_id, params.token, params.profile_id, params.generation, now);
+      .run(session.accountId, instance, token, profile, generation, Date.now());
+    if (!result.changes) {
+      // Only a byte-identical replay of a live binding may succeed without writing.
+      const current = this.db.prepare("SELECT generation, revoked, token, profile_id FROM push_registrations WHERE account_id=? AND instance_id=?")
+        .get(session.accountId, instance);
+      if (!current || current.generation !== generation || current.revoked)
+        throw new Hmc1ProtocolError("STALE_TARGET", "Push registration superseded");
+      if (current.token !== token || current.profile_id !== profile)
+        throw new Hmc1ProtocolError("CONFLICT", "Push binding changed within a generation");
+    }
 
     return {
       instance_id: params.instance_id,
@@ -144,20 +160,16 @@ export class PushService {
 
   private handlePushRevoke(params: Record<string, unknown>, session: Hmc1Session) {
     assertNoUnknownKeys(params, PUSH_REVOKE_KEYS, "push.revoke");
-    if (!isValidId(params.instance_id)) {
-      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "instance_id must be a valid ID");
-    }
-    if (typeof params.generation !== "number" || !Number.isInteger(params.generation) || params.generation < 0) {
-      throw new Hmc1ProtocolError("INVALID_ARGUMENT", "generation must be a non-negative integer");
-    }
-
-    const now = Date.now();
-    this.db
-      .prepare(
-        `UPDATE push_registrations SET revoked = 1, generation = ?, updated_at_ms = ?
-         WHERE account_id = ? AND instance_id = ? AND generation <= ?`,
-      )
-      .run(params.generation, now, session.accountId, params.instance_id, params.generation);
+    const { instance, generation } = this.validateDevice(params, false);
+    // A revoke can arrive before registration. Keep its generation even then.
+    const result = this.db.prepare(`INSERT INTO push_registrations
+      (account_id, instance_id, token, profile_id, generation, revoked, updated_at_ms)
+      VALUES (?, ?, '', '', ?, 1, ?)
+      ON CONFLICT(account_id, instance_id) DO UPDATE SET
+        token='', profile_id='', generation=excluded.generation, revoked=1, updated_at_ms=excluded.updated_at_ms
+      WHERE excluded.generation >= push_registrations.generation`)
+      .run(session.accountId, instance, generation, Date.now());
+    if (!result.changes) throw new Hmc1ProtocolError("STALE_TARGET", "Push revocation superseded");
 
     return {
       instance_id: params.instance_id,
@@ -210,6 +222,9 @@ export class PushService {
 
       let delivered = false;
       for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+        // A revoke or replacement may arrive during backoff or a previous target's send.
+        if (this.closed || !this.db.prepare("SELECT 1 FROM push_registrations WHERE account_id=? AND instance_id=? AND generation=? AND revoked=0")
+          .get(accountId, target.instance_id, target.generation)) break;
         try {
           const res = await this.fetchImpl(url, {
             method: "POST",
