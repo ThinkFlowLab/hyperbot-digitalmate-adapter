@@ -20,7 +20,7 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   const { modelReply, startFakeModel } = await load("tests/support/openai.mjs");
   const { HyperbotClient } = await load("packages/sdk/dist/index.js");
   const role = { name: "Reviewer", instructions: "Review " + randomUUID(),
-    description: "Independent check", capabilities: ["verification"] };
+    description: "Independent check", capabilities: ["verification"], required_tools:["ask_user"] };
   const alpha = randomUUID(), beta = randomUUID();
   const note = randomUUID(), secret = randomUUID(), delivered = randomUUID();
   let action, id, first, corrected = 0, peerCalls = 0;
@@ -44,6 +44,9 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
         return respond(secret);
       }
       if (action === "hold") return; // Hold the real Worker until cancellation.
+      if (action==="retried" && messages.at(-1).role!=="tool")
+        return call("ask_user",{question:"Which revision?",options:["Blue","Green"],allowOther:false});
+      if (action==="retried" && !messages.at(-1).content.includes("Green")) return respond("wrong answer");
       observations.push(prompt);
       return respond(action === "first" ? delivered : action);
     }
@@ -283,6 +286,18 @@ test("native Home distinguishes public delivery, direct chat and private Bot mes
   assert.equal(ack.progress.phase,"successor_started");
   assert.deepEqual(await rpc("task.control",retry),ack);
   assert.notEqual(ack.progress.successor_run_id,active.run_id);
+  let choice;
+  for(let i=0;i<80 && !choice;i++) {
+    choice=(await rpc("state.sync")).changes.find(x=>x.kind==="interaction" &&
+      x.value?.task_id===active.task_id && x.value.status==="open" && x.value.kind==="choice");
+    if(!choice) await sleep(100);
+  }
+  assert.ok(choice,"No choice on retried task");
+  assert.equal(choice.value.source_message_id,original.effect.message_id);
+  const answer={operation_id:randomUUID(),interaction_id:choice.value.interaction_id,expected_revision:choice.revision,
+    answer:{kind:"choice",option_ids:[choice.value.options.find(x=>x.label==="Green").id]}};
+  assert.equal((await rpc("interaction.answer",answer)).status,"accepted");
+  assert.equal((await rpc("interaction.answer",answer)).status,"accepted");
   const completed=await waitTask(x=>x.task_id===active.task_id && x.status==="succeeded");
   assert.equal(completed.value.run_id,ack.progress.successor_run_id);
   assert.deepEqual((await history(target)).slice(-4).map(m=>m.text),["initial review","alternate review","alternate","retried"]);

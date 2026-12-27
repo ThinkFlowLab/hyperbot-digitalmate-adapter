@@ -152,3 +152,46 @@ test("revoked successor releases the reservation and reports a terminal failure"
   await a.rpc("context.reset",{...fresh(),bee_id:"worker",expected_generation:1});
   await assert.rejects(a.rpc("task.control",{...op,...fresh()}),/changed/);
 });
+
+test("retried clarification survives inbox refresh, rejects old run and serializes answers",async t=>{
+  const {InteractionBridge}=await import("../../src/hmc1/interaction-bridge.js");
+  const a=fixture();
+  t.after(()=>a.close());
+  const h=host(a);
+  const old=(await a.send({bee_id:"worker"})).operation_id;
+  const task_id="task-"+old;
+  const first=new InteractionBridge({gateway:a.gateway,hyperbot:a.client});
+  const question={id:"old",runId:old,botId:"worker",toolName:"ask_user",kind:"clarification" as const,
+    parameters:{question:"Choose",options:["A","B"]},status:"pending" as const};
+  a.client.listActionsInbox=async()=>({items:[question]});
+  await first.syncInbox("a");
+  h.runs.get(old)!.state="cancelled";
+  h.streams.get(old)!();
+  const op={...fresh(),action:"retry",task_id,expected_revision:h.task(old).revision};
+  await a.rpc("task.control",op);
+  assert.equal(a.store.getObject("a","interaction","old")?.value.status,"expired");
+  const current={...question,id:"current",runId:op.operation_id};
+  a.client.listActionsInbox=async()=>({items:[question,current]});
+  const cards=await first.syncInbox("a");
+  assert.deepEqual(cards.map(x=>[x.interaction_id,x.task_id,x.source_message_id]),
+    [["current",task_id,h.task(old).value.source_message_id]]);
+  first.close();
+  const {Hmc1Gateway}=await import("../../src/hmc1/transport.js");
+  const gateway=new Hmc1Gateway({store:a.store});
+  const restart=new InteractionBridge({gateway,hyperbot:a.client});
+  t.after(()=>restart.close());
+  const row=a.store.getObject("a","interaction","current")!;
+  const answer=()=>gateway.dispatch("interaction.answer",{...fresh(),interaction_id:"current",expected_revision:row.revision,
+    answer:{kind:"choice",option_ids:["opt_2"]}},{accountId:"a"} as import("../../src/hmc1/transport.js").Hmc1Session);
+  let count=0;
+  a.client.resolveAction=async(id,payload)=>{
+    count++;
+    assert.deepEqual([id,payload],["current",{decision:"answer",text:"B"}]);
+    await new Promise(resolve=>setImmediate(resolve));
+    return {...current,status:"answered"};
+  };
+  const settled=await Promise.allSettled([answer(),answer()]);
+  assert.equal(count,1);
+  assert.equal(settled.filter(x=>x.status==="fulfilled").length,1);
+  assert.equal(a.store.getObject("a","interaction","current")?.value.status,"answered");
+});

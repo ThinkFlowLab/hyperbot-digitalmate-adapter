@@ -110,7 +110,13 @@ export class ConversationBridge {
     this.controls=new DirectControl(gateway.store,hyperbot,this.directory,(account,next)=>{
       const {binding:b,source,run,append,retry}=next;
       const store=gateway.store;
-      if(!retry) {
+      if(retry) {
+        // Old cards have a separate action ID even though the task is reused.
+        for(const row of store.listObjects(account,"interaction")) {
+          if(row.value.task_id===b.task && row.value.status==="open")
+            store.upsertObject(account,"interaction",row.objectId,{...row.value,status:"expired"});
+        }
+      } else {
         store.upsertObject(account,"message",source.message_id,source);
         this.directory.add(account,source,b.task,"input");
       }
@@ -745,8 +751,11 @@ export class ConversationBridge {
 
       if (ev.type === "action.created" || ev.type === "action.updated" || ev.type === "action.resolved") {
         const action = (ev as unknown as { action?: HyperbotActionRequest }).action;
-        if (action && this.interactionBridge) {
+        if (action && action.runId===record.run_id && this.interactionBridge) {
+          const binding=this.gateway.store.direct(record.account_id,record.task_id);
+          if(binding && binding.run!==action.runId) return;
           this.interactionBridge.ingestAction(record.account_id, action, {
+            taskId: record.task_id,
             sourceMessageId: record.source_message_id,
             beeId: record.bee_id,
           });

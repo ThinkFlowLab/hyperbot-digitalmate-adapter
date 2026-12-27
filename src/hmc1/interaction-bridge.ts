@@ -53,14 +53,14 @@ export function mapActionStatus(status: HyperbotActionRequest["status"]): "open"
 
 export function mapActionToInteraction(
   action: HyperbotActionRequest,
-  meta?: { sourceMessageId?: string; beeId?: string },
+  meta?: { sourceMessageId?: string; beeId?: string; taskId?: string },
 ): InteractionCard {
   const status = mapActionStatus(action.status);
   const base = {
     ...(meta?.beeId ? { bee_id: meta.beeId } : {}),
     interaction_id: action.id,
     source_message_id: meta?.sourceMessageId ?? `src-${action.runId}`,
-    task_id: `task-${action.runId}`,
+    task_id: meta?.taskId ?? `task-${action.runId}`,
     status,
     ...(action.expiresAt ? { expires_at: action.expiresAt } : {}),
   };
@@ -148,6 +148,7 @@ export function validateInteractionAnswer(raw: unknown): InteractionAnswer {
 export class InteractionBridge {
   private readonly gateway: Hmc1Gateway;
   private readonly hyperbot: HyperbotClient;
+  private readonly resolving = new Set<string>();
   private readonly actionKinds = new Map<string, HyperbotActionRequest>(); // interactionId -> latest HyperbotActionRequest
   private readonly onActionOpened?: (accountId: string, card: InteractionCard) => void;
 
@@ -169,7 +170,7 @@ export class InteractionBridge {
   ingestAction(
     accountId: string,
     action: HyperbotActionRequest,
-    meta?: { sourceMessageId?: string; beeId?: string },
+    meta?: { sourceMessageId?: string; beeId?: string; taskId?: string },
   ): { card: InteractionCard; revision: number } {
     const prev = this.gateway.store.getObject<InteractionCard>(accountId, "interaction", action.id);
     if (action.kind==="clarification" && action.toolName==="ask_user") {
@@ -199,7 +200,12 @@ export class InteractionBridge {
     if (this.closed) return cards;
     const store=this.gateway.store;
     for (const action of items) {
-      const row=store.getObject<Task>(accountId,"task","task-"+action.runId);
+      const binding=store.direct(accountId,action.runId,"run");
+      const taskId=binding?.task??"task-"+action.runId;
+      const row=store.getObject<Task>(accountId,"task",taskId);
+      if (row && (["stopped","failed","succeeded"].includes(row.value.status) ||
+          row.value.run_id && row.value.run_id!==action.runId ||
+          !binding && store.direct(accountId,taskId))) continue;
       const turn=store.pendingTurns(accountId).find(t=>t.root===action.runId);
       if(row?.deleted || (!row && !turn))continue;
       if(action.botId && action.botId!==(row?.value.bee_id??turn?.home))continue;
@@ -207,7 +213,7 @@ export class InteractionBridge {
       const message=store.getObject<Message>(accountId,"message",source);
       if(message?.deleted || (!message && !row))continue;
       const beeId=message?.value.bee_id ?? (row?.value.bee_id===store.homeBot()?undefined:row?.value.bee_id);
-      const { card } = this.ingestAction(accountId, action,{sourceMessageId:source,beeId});
+      const { card } = this.ingestAction(accountId, action,{sourceMessageId:source,beeId,taskId});
       cards.push(card);
     }
     return cards;
@@ -320,9 +326,27 @@ export class InteractionBridge {
       throw new Hmc1ProtocolError("UNSUPPORTED", `Interaction kind "${card.kind}" is not supported`);
     }
 
-    await this.hyperbot.resolveAction(interactionId, resolvePayload);
-
-    this.gateway.store.upsertObject(session.accountId, "interaction", interactionId, updatedCard);
+    const store=this.gateway.store;
+    const account=session.accountId;
+    // The inbox refresh above can race another session or a task retry.
+    const latest=store.getObject<InteractionCard>(account,"interaction",interactionId);
+    if (!latest || latest.deleted || latest.value.status!=="open" || rawAction.status!=="pending")
+      throw new Hmc1ProtocolError("INTERACTION_CLOSED","Action is no longer available");
+    if (latest.revision!==row.revision)
+      throw new Hmc1ProtocolError("STALE_TARGET","Interaction changed during refresh");
+    const direct=card.task_id && store.direct(account,card.task_id);
+    if (direct && direct.run!==rawAction.runId)
+      throw new Hmc1ProtocolError("INTERACTION_CLOSED","Execution replaced");
+    if (this.resolving.has(actionKey)) throw new Hmc1ProtocolError("BUSY","Answer in progress");
+    this.resolving.add(actionKey);
+    try {
+      await this.hyperbot.resolveAction(interactionId, resolvePayload);
+    } finally {
+      this.resolving.delete(actionKey);
+    }
+    const current=store.getObject<InteractionCard>(account,"interaction",interactionId);
+    if(current && !current.deleted && current.revision===row.revision)
+      store.upsertObject(account, "interaction", interactionId, updatedCard);
     const receipt: Receipt = {
       operation_id: opId,
       method: "interaction.answer",
