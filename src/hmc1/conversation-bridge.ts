@@ -1,3 +1,4 @@
+import { registerReports, withdrawReports } from "./reports.js";
 import { displayMessage } from "./message-detail.js";
 import { registerSkills } from "./skills.js";
 import { notifyReply, registerNotifications } from "./notifications.js";
@@ -77,6 +78,7 @@ export class ConversationBridge {
 
   setFileResolver(resolver: MessageFileResolver): void {
     this.fileResolver = resolver;
+    this.groups.onDelivery = registerReports(this.gateway,resolver);
   }
 
   setInteractionBridge(bridge: InteractionBridge): void {
@@ -452,6 +454,7 @@ export class ConversationBridge {
           task_id: record.task_id,
         };
         this.gateway.store.upsertObject(record.account_id, "message", record.reply_message_id, assistantMsg);
+        this.groups.onDelivery?.(record.account_id,assistantMsg);
         published = assistantMsg;
         this.directory.add(record.account_id,assistantMsg,record.task_id,"report");
       }
@@ -1060,6 +1063,7 @@ export class ConversationBridge {
     if (this.busy(session.accountId, beeId)) throw new Hmc1ProtocolError("BUSY", "Reply still pending");
     if (targetIdx !== msgs.length - 1) throw new Hmc1ProtocolError("STALE_TARGET", "Newer messages exist");
     const ids = new Set(msgs.map((row) => row.objectId));
+    withdrawReports(this.gateway.store,session.accountId,r=>ids.has(r.source_message_id));
     for (const { objectId, value } of this.gateway.store.listObjects<Reply>(session.accountId, "reply")) {
       if (value.source_message_id && ids.has(value.source_message_id)) {
         this.gateway.store.deleteObject(session.accountId, "reply", objectId);
@@ -1132,6 +1136,7 @@ export class ConversationBridge {
 
     const clearedIds = [...cleared];
     if (cleared.size) {
+      withdrawReports(store,account,r=>r.task_ids.some(id=>cleared.has(id)));
       for (const id of cleared) store.deleteObject(account, "task", id);
       // A shared source message or Bot is not evidence that an item belongs
       // to this task. Home and private chat messages retain their own lifecycle.

@@ -97,3 +97,7 @@ This runs the real worker against a local model fixture. It checks correction of
 ### Mobile diagnostics
 
 Set `DIGITALMATE_DIAGNOSTICS=1` only for consenting deployments. The mobile app also controls submission for the signed-in account. Disabled by default. The local SQLite sink keeps the latest 1,000 distinct turn samples per account with numeric measurements, stream flags and deduplication digests. It never forwards samples. Within that window, retries are idempotent and changed samples with the same trace ID reject the entire batch. The trace reader requires a visible task and its exact native run. It returns partial timing spans when available. Model inputs, outputs, tool arguments and unobserved metrics are excluded.
+
+### Versioned mobile reports
+
+The public delivery path accepts explicitly designated Markdown report files from native Bots. Use the approved `save_text_artifact` tool with format `markdown` and an output name ending in `.report.md` for a final report or `.draft.report.md` for a draft. Ordinary replies, user uploads, private coordination and unrelated files stay outside the report catalog. The first heading supplies the title. Reports up to 1 MiB retain the exact delivered source version as file evidence. Detail pages are UTF-8 aligned and limited to 32 KiB. Clearing the source history or associated task withdraws the report from sync and all subsequent reads.
