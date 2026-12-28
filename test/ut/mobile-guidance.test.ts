@@ -59,3 +59,16 @@ test("a mobile choice should unblock the requested work without inventing new pr
   assert.ok(!mobileGuidance(offered.slice(1))!.guidance.some(s=>s.includes("ask_user")));
   assert.equal(mobileGuidance(["ask_user"]),undefined);
 });
+
+test("mobile explanations distinguish a tool offer from permission and a copy from the original",()=>{
+  const explain=(tools:string[])=>mobileGuidance(tools)!.guidance.join(" ");
+  const phone=explain(["read_device_city","send_bot_message"]);
+  assert.ok(phone.includes("DigitalMate") && phone.includes("authorization"));
+  assert.ok(!phone.includes("calendar"));
+  const cal=explain(["read_device_calendar"]);
+  assert.ok(cal.includes("read-only") && cal.includes("permission"));
+  const files=explain(["save_text_artifact"]);
+  assert.ok(files.includes("copies") && files.includes("originals"));
+  const all=mobileGuidance(["read_device_city","send_bot_message","read_device_calendar","ask_user","save_text_artifact"])!.guidance;
+  assert.ok(all.every(part=>part.length<=600));
+});
