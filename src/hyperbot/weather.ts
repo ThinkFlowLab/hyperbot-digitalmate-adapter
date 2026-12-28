@@ -1,3 +1,8 @@
+import districtData from "./districts.json" with {type:"json"};
+
+// GeoNames CC BY 4.0, derived by scripts/index-districts.py. See README for attribution.
+const districts: Record<string,Record<string,number>> = districtData;
+
 // Named places only. Device access and location consent stay on the phone.
 export const weatherTool = {
   name:"weather", effect:"read", version:"1", discovery:"eager",
@@ -93,7 +98,26 @@ export async function forecast(args:unknown,parent:AbortSignal,request:Request=f
     const names=[query.endsWith("市") && query.length>2?query.slice(0,-1):query];
     if(chinese && region && !query.endsWith("区") && !query.endsWith("市") && !query.endsWith("县"))names.push(query+"区");
     let matches:Json[]=[];
-    for(const name of names){
+    // Search omits some administrative divisions. Resolve a qualified district
+    // by public ID, then require a fresh exact name and parent before forecasting.
+    const district=query.endsWith("区") ? query : query+"区";
+    const parents=(!code || code==="CN") && Object.hasOwn(districts,district)
+      ? Object.entries(districts[district]!) : [];
+    if(query===district && !region && parents.length>1)
+      return reply({status:"ambiguous",place_query:query,
+        candidates:parents.slice(0,5).map(([admin2])=>({name:district,admin2,country:"CN"}))});
+    const selected=region && parents.find(([city])=>label(city)===label(region));
+    if(selected){
+      const [city,id]=selected;
+      const url=new URL("https://geocoding-api.open-meteo.com/v1/get");
+      url.search=new URLSearchParams({id:String(id),language:"zh"}).toString();
+      const place=await read(url,request,signal);
+      if(place.id!==id || place.name!==district || place.country_code!=="CN" ||
+         place.feature_code!=="ADM3" || !word(place.admin2) || label(place.admin2)!==label(city))
+        return reply({status:"location_not_found",place_query:query,next:"Could not verify the district and its city."});
+      matches=[place];
+    }
+    for(const name of matches.length ? [] : names){
       const url=new URL("https://geocoding-api.open-meteo.com/v1/search");
       url.search=new URLSearchParams({name,language:chinese?"zh":"en",count:"25",...(code?{countryCode:code}:{})}).toString();
       const {results}=await read(url,request,signal);
