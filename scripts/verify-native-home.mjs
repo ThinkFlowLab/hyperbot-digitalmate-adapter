@@ -106,7 +106,7 @@ test("native Home uses a private coordinator, isolated project consultations and
     }
     if (feedback) return respond(JSON.parse(feedback).reply ?? "missing");
     assert.ok(!body.tools?.some(t => t.function.name === "delegate"));
-    return call("send_bot_message", {bot_id: id ?? "new", ...(!id && {role}), artifact_ids:[],
+    return call("send_bot_message", {bot_id: id ?? "new", ...(!id ? {role} : {independent:false}), artifact_ids:[],
       project: action === "switch" ? beta : alpha, message: "Review " + action});
   });
   const dir = await testDirectory(t, "native-hmc1-");

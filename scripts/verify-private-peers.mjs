@@ -70,7 +70,7 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
           const project = input === "switch" ? "Tapestry" : draft ? "Exhibition" : "Silk";
           return { protocol: 1, runId, continuation: "handoff", tools: [{
             name: "send_bot_message", callId: "call", interruptId: "call",
-            parameters: { bot_id, ...(bot_id === "new" && {role}), project, message:"work:" + input,
+            parameters: { bot_id, ...(bot_id === "new" ? {role} : {independent:false}), project, message:"work:" + input,
               artifact_ids:[] },
           }] };
         }
