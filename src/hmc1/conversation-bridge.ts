@@ -1109,9 +1109,14 @@ export class ConversationBridge {
       expectedAttempt: attempt,
       idempotencyKey: opId,
     });
-    if (native.runId!==runId || native.attempt!==attempt || !isValidId(native.id))
+    // Older servers only acknowledge admission. Never poll a different
+    // attempt or present that acknowledgement as applied.
+    const admissionOnly=native.status==="accepted" && native.runId===undefined &&
+      native.attempt===undefined && native.id===undefined;
+    const nativeId=native.runId===runId && native.attempt===attempt && isValidId(native.id)
+      ? native.id : undefined;
+    if (!nativeId && !admissionOnly)
       throw new Hmc1ProtocolError("UNAVAILABLE","Missing native steering receipt");
-    const nativeId=native.id;
     const receipt: Receipt = {
       operation_id: opId,
       method: "task.control",
@@ -1120,7 +1125,7 @@ export class ConversationBridge {
       progress: {phase:native.status==="received"?"applied":native.status==="not_received"?"unapplied":"pending_apply",original_run_id:runId},
     };
     this.gateway.store.transaction(()=>{
-      this.gateway.store.linkSteering(session.accountId,opId,runId,attempt,nativeId);
+      if (nativeId) this.gateway.store.linkSteering(session.accountId,opId,runId,attempt,nativeId);
       this.gateway.store.saveOperationReceipt(session.accountId,receipt);
     });
     return receipt;
