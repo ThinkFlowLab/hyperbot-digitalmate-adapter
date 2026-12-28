@@ -93,7 +93,7 @@ test("native Home uses a private coordinator, isolated project consultations and
     }
     if (action === "send") {
       if (feedback) return respond(feedback.includes("receipt") ? "submitted" : "missing");
-      return call("send_bot_message", {bot_id:id, project:alpha, message:note, artifact_ids:[]});
+      return call("send_bot_message", {bot_id:id, independent:false, project:alpha, message:note, artifact_ids:[]});
     }
     if (action === "read" || action === "old") {
       if (action === "old" && feedback.includes("unavailable") && !feedback.includes(secret)) return respond("isolated");
