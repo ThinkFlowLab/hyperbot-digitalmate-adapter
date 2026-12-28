@@ -72,3 +72,13 @@ test("mobile explanations distinguish a tool offer from permission and a copy fr
   const all=mobileGuidance(["read_device_city","send_bot_message","read_device_calendar","ask_user","save_text_artifact"])!.guidance;
   assert.ok(all.every(part=>part.length<=600));
 });
+
+test("every mobile tool combination leaves room for the four document plugins",()=>{
+  const tools=["read_device_city","read_device_calendar","ask_user","send_bot_message","save_text_artifact"];
+  for (let mask=0;mask<1<<tools.length;mask++) {
+    const selected=tools.filter((_,i)=>mask & (1<<i));
+    const parts=mobileGuidance(selected)?.guidance??[];
+    assert.ok(parts.length<=4,selected.join(","));
+    assert.ok(parts.every(p=>p.length<=600));
+  }
+});
