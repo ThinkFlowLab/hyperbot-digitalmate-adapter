@@ -55,7 +55,7 @@ test("[E2E] Hyperbot run raises ActionRequest -> state.changed -> state.sync -> 
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/runs/run-e2e-1") {
-      res.writeHead(200).end(JSON.stringify({ id: "run-e2e-1", state: runState, attempt: 1 }));
+      res.writeHead(200).end(JSON.stringify({ id: "run-e2e-1", state: runState, attempt: 1, output: runState === "completed" ? "Deployed to CN East!" : undefined }));
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/runs/run-e2e-1/events") {

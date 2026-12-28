@@ -51,7 +51,7 @@ test("[E2E] Push triggers on pending approval & run completion + reverse device.
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/runs/run-p1") {
-      res.writeHead(200).end(JSON.stringify({ id: "run-p1", state: "completed", attempt: 1 }));
+      res.writeHead(200).end(JSON.stringify({ id: "run-p1", state: "completed", attempt: 1, output: "Done!" }));
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/runs/run-p1/events") {

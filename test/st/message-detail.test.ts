@@ -78,6 +78,7 @@ test("direct live frames stay within the UTF-8 limit and preserve a larger final
   };
   const limit = "📚".repeat(8192);
   const full = limit + "文";
+  x.client.getRun = async id => ({id, state:"succeeded", output:full});
   x.client.streamRunEvents = async (runId, {onEvent}) => {
     let next = 0;
     for (const delta of [limit, "文", "尾", null, "ok", null, full, null]) {
@@ -95,4 +96,43 @@ test("direct live frames stay within the UTF-8 limit and preserve a larger final
   const first = await x.rpc("message.detail", args);
   const tail = await x.rpc("message.detail", {...args,cursor:first.next_cursor});
   assert.equal(first.text + tail.text, full);
+});
+
+test("a completed stream publishes the committed answer once, even after a cleared partial preview", async t => {
+  const x = fixture();
+  t.after(() => x.close());
+  let unavailable = true;
+  x.client.getRun = async id => {
+    if (unavailable) throw new Error("temporary read failure");
+    return {id, state:"succeeded", output:"Complete answer with corrected values."};
+  };
+  x.client.streamRunEvents = async (runId, {onEvent}) => {
+    onEvent({runId, id:1, type:"run.output_changed", change:{revision:1, delta:"Partial draft"}});
+    onEvent({runId, id:2, type:"run.output_changed", change:{revision:2, delta:null}});
+    onEvent({runId, id:3, type:"run.state_changed", state:"succeeded"});
+  };
+  const operation_id = crypto.randomUUID();
+  await x.send({operation_id});
+  await new Promise(resolve => setImmediate(resolve));
+  const delivered = async () => (await x.rpc("message.list", {})).messages
+    .filter((m: {author:string}) => m.author === "beebou").map((m: {text:string}) => m.text);
+  assert.deepEqual(await delivered(), []);
+  unavailable = false;
+  await Promise.all([x.bridge.reconcilePendingReplies(), x.bridge.reconcilePendingReplies()]);
+  assert.deepEqual(await delivered(), ["Complete answer with corrected values."]);
+});
+
+test("terminal delivery uses saved text even when the preview never cleared", async t => {
+  const x = fixture();
+  t.after(() => x.close());
+  x.client.getRun = async id => ({id, state:"completed", output:"Final answer."});
+  x.client.streamRunEvents = async (runId, {onEvent}) => {
+    onEvent({runId, id:1, type:"run.output_changed", change:{revision:1, delta:"Draft"}});
+    onEvent({runId, id:2, type:"run.state_changed", state:"completed"});
+  };
+  await x.send();
+  await new Promise(resolve => setImmediate(resolve));
+  const {messages} = await x.rpc("message.list", {});
+  assert.deepEqual(messages.filter((m: {author:string}) => m.author === "beebou")
+    .map((m: {text:string}) => m.text), ["Final answer."]);
 });
