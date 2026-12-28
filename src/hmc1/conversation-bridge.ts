@@ -1074,6 +1074,12 @@ export class ConversationBridge {
     if (!isValidId(params.run_id)) {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "run_id is required for stop/steer");
     }
+    if (params.expected_revision !== undefined) {
+      if (!Number.isSafeInteger(params.expected_revision) || Number(params.expected_revision) < 1)
+        throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid task revision");
+      if (params.expected_revision !== taskRow.revision)
+        throw new Hmc1ProtocolError("STALE_TARGET", "Task changed");
+    }
     const runId = params.run_id;
     if (runId !== taskRow.value.run_id) throw new Hmc1ProtocolError("STALE_TARGET", "Run does not belong to task");
 
@@ -1097,22 +1103,24 @@ export class ConversationBridge {
       throw new Hmc1ProtocolError("INVALID_ARGUMENT", "steer requires non-empty text");
     }
     const rec = [...this.requests.values()].find((r) => r.run_id === runId && r.account_id === session.accountId);
+    const attempt=rec?.attempt ?? 1;
     const native=await this.hyperbot.steerRun(runId, {
       text: params.text,
-      expectedAttempt: rec?.attempt ?? 1,
+      expectedAttempt: attempt,
       idempotencyKey: opId,
     });
-    const matched=native.runId===runId && native.attempt===(rec?.attempt??1) && isValidId(native.id);
+    if (native.runId!==runId || native.attempt!==attempt || !isValidId(native.id))
+      throw new Hmc1ProtocolError("UNAVAILABLE","Missing native steering receipt");
+    const nativeId=native.id;
     const receipt: Receipt = {
       operation_id: opId,
       method: "task.control",
       status: "accepted",
       effect: { kind: "task", task_id: taskId },
-      progress: {phase:matched && native.status==="received"?"applied":matched && native.status==="not_received"?"unapplied":"pending_apply",original_run_id:runId},
+      progress: {phase:native.status==="received"?"applied":native.status==="not_received"?"unapplied":"pending_apply",original_run_id:runId},
     };
     this.gateway.store.transaction(()=>{
-      if (native.runId===runId && isValidId(native.id) && typeof native.attempt==="number")
-        this.gateway.store.linkSteering(session.accountId,opId,runId,native.attempt,native.id);
+      this.gateway.store.linkSteering(session.accountId,opId,runId,attempt,nativeId);
       this.gateway.store.saveOperationReceipt(session.accountId,receipt);
     });
     return receipt;
