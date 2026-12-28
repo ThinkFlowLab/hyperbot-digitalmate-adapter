@@ -14,7 +14,8 @@ export function mobileGuidance(names: readonly string[]) {
         ? "Resolve permitted device reads yourself before any handoff and do not forward private results. "
         : "")
       + (names.includes("ask_user")
-        ? "Use ask_user for each required decision or essential input, one per card. Apply answers and proceed. State assumptions for optional preferences. Never infer consent for external actions."
+        ? "Use ask_user for each required decision the user requested or input essential for safe execution, one per card. "
+        + "Once answered, deliver a reversible draft without extra cards. State assumptions for optional preferences. Never infer consent for external actions."
         : ""));
   if (names.includes("save_text_artifact"))
     guidance.push("For an explicit mobile report use an approved Markdown artifact ending .report.md or .draft.report.md for title approval. For a Bot-owned mobile plan use .plan.md with a level-one heading, goal and Markdown checklist. Preserve any exact filename requested by the user. Work on uploaded copies. Saving a new artifact does not edit phone originals or grant access to other files.");
