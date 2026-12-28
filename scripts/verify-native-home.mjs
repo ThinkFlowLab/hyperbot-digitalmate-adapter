@@ -68,7 +68,8 @@ test("native Home uses a private coordinator, isolated project consultations and
         const tool=body.tools.find(t=>t.function.name==="weather");
         assert.ok(tool);
         assert.equal(tool.function.parameters.additionalProperties,false);
-        return call("weather",{place:" "});
+        assert.ok(tool.function.parameters.required.includes("place_origin"));
+        return call("weather",{place:" ",place_origin:"user"});
       }
       return respond(JSON.parse(feedback).status);
     }
