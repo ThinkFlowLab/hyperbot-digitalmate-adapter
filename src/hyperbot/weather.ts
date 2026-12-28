@@ -7,14 +7,15 @@ const districts: Record<string,Record<string,number>> = districtData;
 export const weatherTool = {
   name:"weather", effect:"read", version:"2", discovery:"eager",
   description:"Use for live weather and daily forecasts before web search unless a different source was requested. "
-    +"Name the resolved place, local dates and Open-Meteo source. Distinguish current temperature from daily extremes. For mobile, give one compact line per requested day with date, conditions, high/low and precipitation. Flag missing values. "
+    +"Name the resolved place, local dates and Open-Meteo source. Distinguish current temperature from daily extremes. For multi-day forecasts pass the local start date. Use short bullets on mobile, one per day with date, conditions, high/low and precipitation, avoiding wide tables. Flag missing values. "
     +"Clarify ambiguous places. Never substitute a nearby city for an unresolved district.",
   parameters:{type:"object",additionalProperties:false,required:["place","place_origin"],properties:{
     place:{type:"string",minLength:1,maxLength:80,description:"City or district name only, without parent. Never send addresses, personal information or coordinates. For current location first obtain a permitted phone city."},
     place_origin:{type:"string",enum:["user","device"],description:"user for a named place or destination from the conversation, device only for the city from a permitted phone read. This declaration never grants location access."},
     region:{type:"string",minLength:1,maxLength:80,description:"Parent city for a district, province for a city, in the same language as place."},
     country:{type:"string",minLength:2,maxLength:2,description:"Optional two-letter country code."},
-    days:{type:"integer",minimum:1,maximum:7,description:"Consecutive days starting today at the place, default 1."},
+    date:{type:"string",minLength:10,maxLength:10,description:"Local start YYYY-MM-DD. Include for multi-day queries. Defaults to today at the destination. Never guess a date."},
+    days:{type:"integer",minimum:1,maximum:7,description:"Consecutive days from date, default 1. Stay within today and the next six local dates."},
   }},
 };
 
@@ -106,7 +107,12 @@ function location(x:Json) {
 export async function forecast(args:unknown,parent:AbortSignal,request:Request=fetch,now=Date.now()) {
   const invalid=()=>reply({status:"invalid_input",next:"Provide a city or district and optional parent region."});
   if(!object(args)||Object.keys(args).some(k=>!Object.hasOwn(weatherTool.parameters.properties,k)))return invalid();
-  const {place,region,country,days=1,place_origin}=args;
+  const {place,region,country,days=1,place_origin,date}=args;
+  if(date!==undefined){
+    const stamp=typeof date==="string"&&date.length===10 ? Date.parse(date+"T00:00:00Z") : NaN;
+    if(!finite(stamp)||new Date(stamp).toISOString().slice(0,10)!==date)
+      return reply({status:"invalid_input",next:"Use a valid local calendar date in YYYY-MM-DD form."});
+  }
   if(place_origin!==undefined && place_origin!=="user" && place_origin!=="device")return invalid();
   if(!word(place)||(region!==undefined&&!word(region)) ||
      (country!==undefined && (typeof country!=="string"||country.length!==2||
@@ -160,16 +166,22 @@ export async function forecast(args:unknown,parent:AbortSignal,request:Request=f
     const x=matches[0]!;
     if(!finite(x.latitude)||Math.abs(x.latitude)>90||!finite(x.longitude)||Math.abs(x.longitude)>180||
        typeof x.timezone!=="string")return unavailable();
-    const first=localDay(now,x.timezone);
+    const today=localDay(now,x.timezone);
+    const first=typeof date==="string" ? date : today;
+    // Use calendar-day arithmetic so daylight-saving changes do not shift the requested range.
+    const offset=(Date.parse(first)-Date.parse(today))/86400000;
+    if(offset<0 || offset+days>7)
+      return reply({status:"invalid_input",local_today:today,next:"Request dates within seven days starting on local_today."});
     const url=new URL("https://api.open-meteo.com/v1/forecast");
     url.search=new URLSearchParams({latitude:String(x.latitude),longitude:String(x.longitude),timezone:x.timezone,
-      forecast_days:String(days),current:"weather_code,temperature_2m",daily:"weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max"}).toString();
+      forecast_days:String(offset+days),...(offset===0?{current:"weather_code,temperature_2m"}:{}),daily:"weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max"}).toString();
     const data=await read(url,request,signal);
     if(data.timezone!==x.timezone||!object(data.daily))return unavailable();
-    const rows=series(data.daily,days,first);
+    const rows=series(data.daily,offset+days,today)?.slice(offset);
     return rows ? reply({status:"ok",place_query:query,place_origin:place_origin??"unknown",region,
       location:{...location(x),latitude:x.latitude,longitude:x.longitude},date:first,
-      ...currentConditions(data,now,x.timezone,first),days:rows,
+      ...(offset===0?currentConditions(data,now,x.timezone,today):{}),
+      dates:rows.map(row=>row.date),days:rows,
       source:"https://open-meteo.com/",attribution:"Weather by Open-Meteo, locations by GeoNames"}) : unavailable();
   } catch {
     return unavailable();

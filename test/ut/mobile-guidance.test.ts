@@ -103,3 +103,13 @@ test("setup questions need no decision card even when interactive choices are av
   assert.ok(text.includes("required decision"));
   assert.ok(!text.includes("read_device_city"));
 });
+
+test("denied city reads finish with a text question and leave safety decisions interactive",()=>{
+  const policy=mobileGuidance(["read_device_city","ask_user"])!.guidance.join(" ");
+  assert.ok(policy.includes("plain text question"));
+  assert.ok(policy.includes("only for a required decision"));
+  const value=JSON.parse(deviceToolResult("read_device_city",'{"status":"permission_denied"}').content);
+  assert.equal(value.status,"permission_denied");
+  assert.ok(value.next.includes("plain text reply"));
+  assert.ok(value.next.includes("Do not open a decision card"));
+});

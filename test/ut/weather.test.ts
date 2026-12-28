@@ -150,3 +150,20 @@ test("weather receipts distinguish current observations, daily values and declar
   assert.equal((await read(current,"user","°F")).current_status,"unavailable");
   assert.equal((await read(current,"guess")).status,"invalid_input");
 });
+
+test("forecast windows start on a real local calendar date and omit today's observation for future dates",async()=>{
+  const {run,calls}=scenario([seat]);
+  const next=await run({place:"杭州",date:"2026-03-03",days:2});
+  assert.equal(next.status,"ok");
+  assert.deepEqual(next.dates,["2026-03-03","2026-03-04"]);
+  assert.deepEqual(next.days.map((row:any)=>row.high_c),[10,9]);
+  assert.equal(next.date,next.days[0].date);
+  assert.equal(next.current_status,undefined);
+  assert.equal(calls[1]?.searchParams.get("forecast_days"),"3");
+  assert.equal(calls[1]?.searchParams.has("current"),false);
+  const today=await run({place:"杭州",date:"2026-03-02",days:3});
+  assert.deepEqual(today.dates,data.time);
+  for(const date of ["2026-02-29","2026-2-1",null,20260302,"2026-03-01","2026-03-08"])
+    assert.equal((await run({place:"杭州",date,days:2})).status,"invalid_input");
+  assert.equal(calls.filter(u=>u.pathname==="/v1/forecast").length,2);
+});
