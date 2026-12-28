@@ -84,3 +84,14 @@ test("every mobile tool combination leaves room for the four document plugins",(
     assert.ok(parts.every(p=>p.length<=600));
   }
 });
+
+test("check execution capability before collecting personal data or clarifying",()=>{
+  for (const device of ["read_device_city","read_device_calendar"]) {
+    for (const peers of [[],["send_bot_message"]]) {
+      const policy=mobileGuidance([device,"ask_user",...peers])!.guidance.find(s=>s.includes("ask_user"))!;
+      assert.ok(policy.includes("verify an execution tool exists"));
+      assert.ok(policy.includes("decline immediately without asking for personal data"));
+      assert.ok(policy.indexOf("decline immediately") < policy.indexOf("ask_user"));
+    }
+  }
+});
