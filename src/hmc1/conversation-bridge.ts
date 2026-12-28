@@ -677,7 +677,6 @@ export class ConversationBridge {
     this.activeStreams.set(record.run_id, controller);
 
     let draftText = "";
-    let lastNonEmptyDraftText = "";
     let previewCleared = false;
     let seq = 0;
     let finalized = false;
@@ -687,7 +686,7 @@ export class ConversationBridge {
       finalized = true;
       this.activeStreams.delete(record.run_id);
 
-      void this.finalizeProjection(record, outcome, errorMsg, finalOutput ?? (draftText || lastNonEmptyDraftText))
+      void this.finalizeProjection(record, outcome, errorMsg, finalOutput)
         .catch(() => { /* Leave waiting for state.sync reconciliation. */ });
     };
 
@@ -708,7 +707,7 @@ export class ConversationBridge {
         const ch = ev.change as { delta: string | null; replace?: true };
         if (ch.delta === null) {
           // Real Hyperbot emits delta: null to clear outputPreview (including right before state: "succeeded").
-          // Do not blank the client UI with an empty message.delta or wipe lastNonEmptyDraftText.
+          // Do not blank the client UI with an empty message.delta.
           previewCleared = true;
           return;
         }
@@ -718,10 +717,6 @@ export class ConversationBridge {
         } else {
           draftText += ch.delta;
         }
-        if (draftText.length > 0) {
-          lastNonEmptyDraftText = draftText;
-        }
-        // Keep the full generation for final publication and message.detail.
         // Never send a clipped draft or allocate a sequence for a skipped frame.
         if (draftText.length > textBytes || Buffer.byteLength(draftText) > textBytes) return;
         seq++;
@@ -768,14 +763,12 @@ export class ConversationBridge {
           record.attempt = ev.attempt;
         }
         if (state === "succeeded" || state === "completed") {
-          if (!draftText && !lastNonEmptyDraftText) {
-            void this.hyperbot
-              .getRun(record.run_id)
-              .then((run) => finalize("completed", undefined, run.output ?? ""))
-              .catch(() => finalize("completed"));
-          } else {
-            finalize("completed");
-          }
+          // A preview can be incomplete or superseded. Use the same committed
+          // result as restart recovery. A transient read leaves the reply pending.
+          finalized = true;
+          this.activeStreams.delete(record.run_id);
+          void this.reconcileReply(record.account_id, record.send_operation_id)
+            .catch(() => { /* Retry on the next state.sync. */ });
         } else if (state === "failed") {
           finalize("failed", typeof ev.error === "string" ? ev.error : undefined);
         } else if (state === "cancelled" || state === "interrupted") {
@@ -786,10 +779,14 @@ export class ConversationBridge {
 
     const handleReconcile = (run: HyperbotRun): void => {
       if (finalized) return;
+      if (run.id !== record.run_id || run.parentRunId || run.groupId) {
+        finalize("cancelled");
+        return;
+      }
       if (run.attempt !== undefined) record.attempt = run.attempt;
       started(run.state);
       if (run.state === "succeeded" || run.state === "completed") {
-        finalize("completed", undefined, run.output ?? (draftText || lastNonEmptyDraftText));
+        finalize("completed", undefined, run.output ?? "");
       } else if (run.state === "failed") {
         finalize("failed", run.error);
       } else if (run.state === "cancelled" || run.state === "interrupted") {

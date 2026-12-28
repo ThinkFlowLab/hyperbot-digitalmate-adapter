@@ -465,6 +465,10 @@ test("Real Hyperbot SSE: delta: null preview-clear + state 'succeeded' and 'inte
       );
       return;
     }
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-s-1") {
+      res.writeHead(200).end(JSON.stringify({ id: "run-s-1", state: "succeeded", output: "17 × 23 = 391." }));
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/v1/runs/run-s-1/events") {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
       res.write(": connected\n\n");
@@ -632,6 +636,10 @@ test("reply.stop and failed runs after partial stream do not persist assistant m
       return;
     }
     // Run 3: normal completed turn
+    if (req.method === "GET" && url.pathname === "/v1/runs/run-dup-3") {
+      res.writeHead(200).end(JSON.stringify({ id: "run-dup-3", state: "succeeded", output: "19 × 24 = 456." }));
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/v1/runs/run-dup-3/events") {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
       res.write(": connected\n\n");

@@ -113,7 +113,7 @@ test("[E2E] SQLite WAL durability, concurrent writes, SIGTERM checkpoint, PRAGMA
     }
     if (req.method === "GET" && url.pathname.startsWith("/v1/runs/")) {
       const runId = url.pathname.split("/")[3]!;
-      res.writeHead(200).end(JSON.stringify({ id: runId, state: "completed", attempt: 1 }));
+      res.writeHead(200).end(JSON.stringify({ id: runId, state: "completed", attempt: 1, output: `Reply for ${runId}` }));
       return;
     }
     res.writeHead(404).end();
