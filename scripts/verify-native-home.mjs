@@ -44,6 +44,7 @@ test("native Home uses a private coordinator, isolated project consultations and
     if (action === decision) return respond("acknowledged");
     const prompt = JSON.stringify(messages);
     if (system.includes(role.instructions)) {
+      assert.ok(!system.includes("Your display name is"));
       if (messages.at(-1).content.includes(note)) {
         peerCalls++;
         return respond(secret);
@@ -58,6 +59,7 @@ test("native Home uses a private coordinator, isolated project consultations and
     const result = messages.at(-1);
     const feedback = result.role === "tool" ? result.content : "";
     if (action === "weather-check") {
+      assert.ok(system.includes('Your display name is "Mobile Home"'));
       if (!feedback) {
         const tool=body.tools.find(t=>t.function.name==="weather");
         assert.ok(tool);
@@ -127,7 +129,7 @@ test("native Home uses a private coordinator, isolated project consultations and
   const api = await spawnApi(t, worker, tokens, join(dir, "server.sqlite"), { ...profile.env,
     HYPERBOT_PRIVATE_SPECIALISTS:"1", DEEPSEEK_API_KEY:"", DIGITALMATE_DEEPSEEK_SEARCH_API_KEY:randomUUID() }, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
-  const config = loadConfig({...profile.env,DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_PERSONAL_CAPTURE:"1",
+  const config = loadConfig({...profile.env,DIGITALMATE_INITIAL_HOME_LABEL:"Mobile Home",DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_PERSONAL_CAPTURE:"1",
     DIGITALMATE_INITIAL_TOOLS:"web_search,fetch_webpage,generate_pptx,ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf,generate_xlsx,read_device_city,read_device_calendar,weather", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
