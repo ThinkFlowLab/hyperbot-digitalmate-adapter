@@ -116,3 +116,37 @@ test("a bare district name with its city keeps the user query and verifies the f
   assert.equal(value.location.name,"青浦区");
   assert.equal(value.location.admin2,"上海市");
 });
+
+test("weather receipts distinguish current observations, daily values and declared place source",async()=>{
+  const read=async (current:unknown,place_origin?:string,unit="°C")=>{
+    const reply=await forecast({place:"杭州",place_origin},new AbortController().signal,async url=>{
+      if(url.pathname==="/v1/search")return Response.json({results:[{...seat,country:"中国"}]});
+      assert.equal(url.searchParams.get("current"),"weather_code,temperature_2m");
+      return Response.json({timezone:seat.timezone,current,current_units:{temperature_2m:unit},daily:data});
+    },time);
+    return JSON.parse(reply.content);
+  };
+  const current={time:"2026-03-02T05:45",temperature_2m:0,weather_code:0};
+  for(const origin of ["user","device",undefined]){
+    const value=await read(current,origin);
+    assert.equal(value.place_origin,origin??"unknown");
+    assert.equal(value.date,"2026-03-02");
+    assert.equal(value.checked_at,"2026-03-02T06:00:00");
+    assert.equal(value.observed_at,current.time);
+    assert.equal(value.weather,"clear");
+    assert.equal(value.temperature_c,0);
+    assert.equal(value.location.country,"中国");
+    assert.equal(value.location.country_code,"CN");
+    assert.equal(value.location.latitude,seat.latitude);
+    assert.equal(value.days[0].precipitation_probability_percent,0);
+    assert.equal(value.days[0].high_c,12);
+  }
+  for(const bad of [{time:"2026-03-02T05:00"},{time:"2026-03-02T06:15"},{temperature_2m:null},{weather_code:999}]){
+    const value=await read({...current,...bad},"user");
+    assert.equal(value.current_status,"unavailable");
+    assert.equal(value.temperature_c,undefined);
+    assert.equal(value.days.length,1);
+  }
+  assert.equal((await read(current,"user","°F")).current_status,"unavailable");
+  assert.equal((await read(current,"guess")).status,"invalid_input");
+});

@@ -5,12 +5,13 @@ const districts: Record<string,Record<string,number>> = districtData;
 
 // Named places only. Device access and location consent stay on the phone.
 export const weatherTool = {
-  name:"weather", effect:"read", version:"1", discovery:"eager",
+  name:"weather", effect:"read", version:"2", discovery:"eager",
   description:"Use for live weather and daily forecasts before web search unless a different source was requested. "
-    +"Name the resolved place, local dates and Open-Meteo source. Report each requested day and flag missing values. "
+    +"Name the resolved place, local dates and Open-Meteo source. Distinguish current temperature from daily extremes. Report each requested day and flag missing values. "
     +"Clarify ambiguous places. Never substitute a nearby city for an unresolved district.",
-  parameters:{type:"object",additionalProperties:false,required:["place"],properties:{
+  parameters:{type:"object",additionalProperties:false,required:["place","place_origin"],properties:{
     place:{type:"string",minLength:1,maxLength:80,description:"City or district name only, without parent. Never send addresses, personal information or coordinates. For current location first obtain a permitted phone city."},
+    place_origin:{type:"string",enum:["user","device"],description:"user for a named place or destination from the conversation, device only for the city from a permitted phone read. This declaration never grants location access."},
     region:{type:"string",minLength:1,maxLength:80,description:"Parent city for a district, province for a city, in the same language as place."},
     country:{type:"string",minLength:2,maxLength:2,description:"Optional two-letter country code."},
     days:{type:"integer",minimum:1,maximum:7,description:"Consecutive days starting today at the place, default 1."},
@@ -69,10 +70,28 @@ function series(daily:Json,count:number,first:string) {
     const code=item("weather_code",i);
     if(item("time",i)!==date || !finite(high)|| !finite(low)||low>high||
        !finite(rain)||rain<0||!Number.isInteger(code)||!Object.hasOwn(conditions,code))return;
+    const probability=finite(prob)&&prob>=0&&prob<=100?prob:null;
     rows.push({date,wmo_code:code,condition:conditions[code],high_c:high,low_c:low,precipitation_mm:rain,
-      rain_probability_pct:finite(prob)&&prob>=0&&prob<=100?prob:null});
+      precipitation_probability_percent:probability,
+      rain_probability_pct:probability});
   }
   return rows;
+}
+
+// Open-Meteo timestamps use the requested place's local clock. Validate
+// freshness against the same zone, independent of the server timezone.
+function currentConditions(data:Json, now:number, zone:string, date:string) {
+  const local=new Intl.DateTimeFormat("sv-SE",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",
+    hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(now).replace(" ","T");
+  const current=data.current;
+  const missing={current_status:"unavailable",checked_at:local};
+  if(!object(current) || !object(data.current_units) || data.current_units.temperature_2m!=="°C")return missing;
+  const {time,temperature_2m:temp,weather_code:code}=current;
+  if(typeof time!=="string" || time.length!==16 || !time.startsWith(date+"T") ||
+     !finite(temp)||temp< -120||temp>80||!finite(code)||!Object.hasOwn(conditions,code))return missing;
+  const stamp=Date.parse(time+":00Z"),age=Date.parse(local+"Z")-stamp;
+  if(!finite(age)||age<0||age>30*60*1000||new Date(stamp).toISOString().slice(0,16)!==time)return missing;
+  return {current_status:"ok",checked_at:local,observed_at:time,temperature_c:temp,weather:conditions[code],weather_code:code};
 }
 
 function label(s:string) {
@@ -80,13 +99,15 @@ function label(s:string) {
   return key.length>2 && ["省","市","区","县"].includes(key.at(-1)!) ? key.slice(0,-1):key;
 }
 function location(x:Json) {
-  return {name:x.name,admin1:x.admin1,admin2:x.admin2,country:x.country_code,timezone:x.timezone};
+  return {name:x.name,admin1:x.admin1,admin2:x.admin2,country:word(x.country)?x.country:x.country_code,
+    country_code:x.country_code,timezone:x.timezone};
 }
 
 export async function forecast(args:unknown,parent:AbortSignal,request:Request=fetch,now=Date.now()) {
   const invalid=()=>reply({status:"invalid_input",next:"Provide a city or district and optional parent region."});
   if(!object(args)||Object.keys(args).some(k=>!Object.hasOwn(weatherTool.parameters.properties,k)))return invalid();
-  const {place,region,country,days=1}=args;
+  const {place,region,country,days=1,place_origin}=args;
+  if(place_origin!==undefined && place_origin!=="user" && place_origin!=="device")return invalid();
   if(!word(place)||(region!==undefined&&!word(region)) ||
      (country!==undefined && (typeof country!=="string"||country.length!==2||
        !Array.from(country.toUpperCase()).every(c=>c>="A"&&c<="Z")))||
@@ -142,11 +163,13 @@ export async function forecast(args:unknown,parent:AbortSignal,request:Request=f
     const first=localDay(now,x.timezone);
     const url=new URL("https://api.open-meteo.com/v1/forecast");
     url.search=new URLSearchParams({latitude:String(x.latitude),longitude:String(x.longitude),timezone:x.timezone,
-      forecast_days:String(days),daily:"weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max"}).toString();
+      forecast_days:String(days),current:"weather_code,temperature_2m",daily:"weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max"}).toString();
     const data=await read(url,request,signal);
     if(data.timezone!==x.timezone||!object(data.daily))return unavailable();
     const rows=series(data.daily,days,first);
-    return rows ? reply({status:"ok",place_query:query,location:location(x),days:rows,
+    return rows ? reply({status:"ok",place_query:query,place_origin:place_origin??"unknown",region,
+      location:{...location(x),latitude:x.latitude,longitude:x.longitude},date:first,
+      ...currentConditions(data,now,x.timezone,first),days:rows,
       source:"https://open-meteo.com/",attribution:"Weather by Open-Meteo, locations by GeoNames"}) : unavailable();
   } catch {
     return unavailable();
