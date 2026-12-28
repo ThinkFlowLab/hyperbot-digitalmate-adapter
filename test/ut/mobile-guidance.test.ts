@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mobileGuidance} from "../../src/hyperbot/mobile-guidance.js";
+import {deviceToolResult,mobileGuidance} from "../../src/hyperbot/mobile-guidance.js";
 
 test("mobile instructions reflect only the active device and document offers",()=>{
   assert.equal(mobileGuidance(["ask_user"]),undefined);
@@ -30,4 +30,20 @@ test("device prerequisites stay with the granted turn across delegation", () => 
   assert.ok(!direct.includes("handoff") && !direct.includes("read_device_calendar"));
   const calendar = mobileGuidance(["send_bot_message","read_device_calendar"])!.guidance.join(" ");
   assert.ok(calendar.includes("before any handoff") && !calendar.includes("read_device_city"));
+});
+
+test("an unresolved location needs a city even after a successful read in a prior turn", () => {
+  const ok = JSON.stringify({status:"ok",city:"A"});
+  const result = (data: string) => deviceToolResult("read_device_city",data).content;
+  assert.equal(result(ok),ok);
+  for (const data of ["", "null", '{"status":"ok"}', '{"status":"ok","city":" "}', '{"status":"unavailable"}']) {
+    const value = JSON.parse(result(data));
+    assert.equal(value.location_resolved, false);
+    assert.equal(value.required_input, "city");
+    assert.equal(value.status, "unavailable");
+    assert.equal(value.city, undefined);
+  }
+  const denied = JSON.stringify({status:"permission_denied"});
+  assert.equal(JSON.parse(result(denied)).status, "permission_denied");
+  assert.equal(deviceToolResult("read_device_calendar",denied).content,denied);
 });

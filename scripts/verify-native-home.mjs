@@ -70,6 +70,13 @@ test("native Home uses a private coordinator, isolated project consultations and
       if (action === "docx") return call("generate_docx",{filename:"work.docx",blocks:[{type:"paragraph",text:beta}]});
       return call("save_text_artifact",{name:"table.csv",format:"text",text:"标题,金额\n"+beta+",10.20"});
     }
+    if (action === "missing-city") {
+      if (!feedback) return call("read_device_city",{});
+      const result = JSON.parse(feedback);
+      return respond(result.status === "permission_denied" && result.location_resolved === false &&
+        result.required_input === "city" && !feedback.includes(alpha) && !feedback.includes("receipt_token")
+        ? "needs city" : "missing");
+    }
     if (action === "city") {
       if (!system.includes("before any handoff") || !system.includes("read_device_city")) return respond("missing ownership");
       if (!system.includes("without reading phone location")) return respond("missing scope");
@@ -142,7 +149,7 @@ test("native Home uses a private coordinator, isolated project consultations and
         assert.equal(frame.data.start, "2026-04-03T16:00:00.000Z");
         assert.equal(frame.data.end, "2026-04-04T16:00:00.000Z");
       }
-      const ack=await rpc("device.result",{command_id,receipt_token,...(kind==="city.read" ?
+      const ack=await rpc("device.result",{command_id,receipt_token,...(kind==="city.read" && action !== "missing-city" ?
         {kind,status:"ok",city:alpha}:{status:"permission_denied"})});
       assert.equal(ack.status,"recorded");
     });
@@ -238,6 +245,7 @@ test("native Home uses a private coordinator, isolated project consultations and
   await client.setBotTool(id,"ask_user",true);
   assert.equal((await client.listBots()).length,2);
   await send("city","beebou","located");
+  await send("missing-city","beebou","needs city");
   await send("calendar","beebou","denied");
   for (const [kind, mime] of [["report","text/markdown"],["pdf","application/pdf"],["csv","text/csv"],
     ["docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
