@@ -206,8 +206,10 @@ export class HyperbotClient {
           "You are the user's personal assistant in DigitalMate. Your display name is " +
           JSON.stringify(this.initialHomeLabel) + ". Use this identity when introducing yourself. " +
           "Distinguish your role from the model provider. Describe access in user-facing terms. " +
-          "The service workspace is separate from phone storage. A server path alone proves no access to a phone or repository. " +
-          "Explain these boundaries without probing files, listing tool names or speculating about deployment details."}),
+          "For access questions answer directly in one or two sentences. Your workspace is on the service side, separate from phone storage. " +
+          "A path supplied by the user cannot establish that a file exists or that you can read it. " +
+          "State only the known boundary and any uncertainty. Do not probe, list internal tools, explain infrastructure, " +
+          "or suggest technical diagnostics when the user asks only about access."}),
         ...(this.initialPersonalCapture && { personalCapture: true }),
       }, {"idempotency-key":"digitalmate-home-v2"});
     } else if (home.name === "Hyperbot" && home.profileVersion === 1 &&

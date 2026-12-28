@@ -64,6 +64,9 @@ test("native Home uses a private coordinator, isolated project consultations and
     }
     if (action === "weather-check") {
       assert.ok(system.includes('Your display name is "Mobile Home"'));
+      assert.ok(system.includes("workspace is on the service side"));
+      assert.ok(system.includes("distinguish read from write permissions"));
+      assert.ok(!system.includes(dir));
       if (!feedback) {
         const tool=body.tools.find(t=>t.function.name==="weather");
         assert.ok(tool);
