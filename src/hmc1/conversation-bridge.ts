@@ -457,7 +457,7 @@ export class ConversationBridge {
     for (const file of files) {
       if (signal.aborted) break;
       try {
-        const bytes = await this.hyperbot.downloadOutput(file,signal);
+        const bytes = await this.hyperbot.recoverOutput(file,signal);
         if (!signal.aborted && this.fileResolver?.importOutput) {
           refs.push(this.fileResolver.importOutput(record.account_id,file,bytes));
         }

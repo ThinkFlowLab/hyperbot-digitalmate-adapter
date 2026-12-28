@@ -2,6 +2,7 @@ import {connectSdk,type RuntimeSdk} from "./sdk.js";
 import { Hmc1ProtocolError } from "../hmc1/validation.js";
 
 export const maxUploadBytes = 8 * 1024 * 1024;
+class TransientDownloadError extends Error {}
 export interface OutputFile {id: string; runId: string; name: string; mediaType: string; size: number}
 
 export interface HyperbotRun {
@@ -274,10 +275,25 @@ export class HyperbotClient {
     return items.filter(file => file.runId === runId && file.size >= 0 && file.size <= maxUploadBytes);
   }
 
+  // Retry only the immutable artifact GET. Both reads share the original
+  // deadline. Never resubmit the run or retry a permission/size rejection.
+  async recoverOutput(file: OutputFile, signal: AbortSignal): Promise<Buffer> {
+    try {
+      return await this.downloadOutput(file, signal);
+    } catch (error) {
+      if (signal.aborted || !(error instanceof TransientDownloadError || error instanceof TypeError)) throw error;
+      return this.downloadOutput(file, signal);
+    }
+  }
+
   async downloadOutput(file: OutputFile, signal: AbortSignal): Promise<Buffer> {
     const res = await this.fetchImpl(this.apiUrl + "/v1/artifacts/" + encodeURIComponent(file.id) + "/download",
       { headers: this.headers(), signal });
-    if (!res.ok || !res.body) throw new Error("Output unavailable");
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      if (res.status >= 500 || res.status === 408) throw new TransientDownloadError("Output unavailable");
+      throw new Error("Output unavailable");
+    }
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -292,7 +308,7 @@ export class HyperbotClient {
     } finally {
       await reader.cancel();
     }
-    if (total !== file.size) throw new Error("Incomplete output");
+    if (total !== file.size) throw new TransientDownloadError("Incomplete output");
     return Buffer.concat(chunks);
   }
 
