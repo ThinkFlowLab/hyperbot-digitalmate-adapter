@@ -95,3 +95,11 @@ test("check execution capability before collecting personal data or clarifying",
     }
   }
 });
+
+test("setup questions need no decision card even when interactive choices are available",()=>{
+  const text=mobileGuidance(["ask_user","read_device_calendar"])!.guidance.join(" ");
+  assert.ok(text.includes("distinguish read from write permissions"));
+  assert.ok(text.includes("without tools, decision cards"));
+  assert.ok(text.includes("required decision"));
+  assert.ok(!text.includes("read_device_city"));
+});

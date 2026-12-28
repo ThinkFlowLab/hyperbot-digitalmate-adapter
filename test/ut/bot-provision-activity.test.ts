@@ -267,6 +267,9 @@ test("mobile Home can use its deployment's display label without changing owned 
     assert.ok(body.instructions.includes("Harbor"));
     assert.ok(body.instructions.includes("DigitalMate"));
     assert.ok(body.instructions.includes("model provider"));
+    assert.ok(body.instructions.includes("workspace is on the service side"));
+    assert.ok(body.instructions.includes("separate from phone storage"));
+    assert.ok(!body.instructions.includes("/data/"));
     assert.ok(!body.instructions.includes("Beebou"));
     const bot={id:"owned",...body,profileVersion:1};
     bots.push(bot);

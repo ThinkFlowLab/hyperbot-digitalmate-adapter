@@ -7,7 +7,7 @@ const districts: Record<string,Record<string,number>> = districtData;
 export const weatherTool = {
   name:"weather", effect:"read", version:"2", discovery:"eager",
   description:"Use for live weather and daily forecasts before web search unless a different source was requested. "
-    +"Name the resolved place, local dates and Open-Meteo source. Distinguish current temperature from daily extremes. Report each requested day and flag missing values. "
+    +"Name the resolved place, local dates and Open-Meteo source. Distinguish current temperature from daily extremes. For mobile, give one compact line per requested day with date, conditions, high/low and precipitation. Flag missing values. "
     +"Clarify ambiguous places. Never substitute a nearby city for an unresolved district.",
   parameters:{type:"object",additionalProperties:false,required:["place","place_origin"],properties:{
     place:{type:"string",minLength:1,maxLength:80,description:"City or district name only, without parent. Never send addresses, personal information or coordinates. For current location first obtain a permitted phone city."},
