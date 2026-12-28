@@ -145,3 +145,39 @@ test("approval inbox filters unrelated runs, retains revisions and closes on a s
   assert.equal(a.store.feedPosition("a", "runs"), 0);
   assert.equal(opened, 1);
 });
+
+test("the generic run and action streams resume at separate account cursors and abort on stop", async t => {
+  const a = fixture();
+  const positions: Array<[string, number]> = [];
+  const signals: AbortSignal[] = [];
+  a.store.advanceFeed("a", "runs", 31);
+  a.store.advanceFeed("a", "actions", 9);
+  a.store.advanceFeed("other", "runs", 99);
+  a.client.listActionsInbox = async () => ({items:[]});
+  const actions = new InteractionBridge({gateway:a.gateway,hyperbot:a.client});
+  const feed = new BackgroundFeed(a.gateway,a.client,actions,a.bridge.directory,async()=>[],()=>{});
+  t.after(() => {feed.stop(); actions.close(); a.close();});
+  a.client.getRun = async id => ({id,state:"succeeded",triggerSource:"chat"});
+  a.client.sdk = {
+    async *runEvents(_filter:object,cursor:number,signal:AbortSignal) {
+      positions.push(["runs",cursor]);
+      signals.push(signal);
+      yield {id:32,runId:"unrelated",type:"run.state_changed",state:"succeeded"};
+    },
+    async *actionEvents(cursor:number,signal:AbortSignal) {
+      positions.push(["actions",cursor]);
+      signals.push(signal);
+      yield {id:10,runId:"unrelated",type:"action.resolved",actionId:"closed"};
+    },
+  } as unknown as RuntimeSdk;
+  feed.start("a");
+  feed.start("a");
+  await new Promise(resolve=>setImmediate(resolve));
+  feed.stop();
+  assert.deepEqual(positions.sort(),[["actions",9],["runs",31]]);
+  assert.ok(signals.every(s=>s.aborted));
+  assert.equal(a.store.feedPosition("a","runs"),32);
+  assert.equal(a.store.feedPosition("a","actions"),10);
+  assert.equal(a.store.feedPosition("other","runs"),99);
+  assert.equal(a.store.listObjects("a","message").length,0);
+});
