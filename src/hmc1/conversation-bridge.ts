@@ -106,10 +106,7 @@ export class ConversationBridge {
       const store=gateway.store;
       if(retry) {
         // Old cards have a separate action ID even though the task is reused.
-        for(const row of store.listObjects(account,"interaction")) {
-          if(row.value.task_id===b.task && row.value.status==="open")
-            store.upsertObject(account,"interaction",row.objectId,{...row.value,status:"expired"});
-        }
+        store.expireTaskInteractions(account, b.task);
       } else {
         store.upsertObject(account,"message",source.message_id,source);
         this.directory.add(account,source,b.task,"input");
@@ -570,6 +567,9 @@ export class ConversationBridge {
         phase: this.busy(record.account_id, record.bee_id) ? "busy" : "ready",
       });
 
+      // A terminal run may arrive without a last action.updated event.
+      // Commit the card revisions with the reply, before notifying the phone.
+      store.expireTaskInteractions(record.account_id, record.task_id);
       store.finishStops(record.account_id, record.send_operation_id, true);
     });
     this.requests.delete(JSON.stringify([record.account_id, record.send_operation_id]));

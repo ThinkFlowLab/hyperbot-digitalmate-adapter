@@ -267,6 +267,18 @@ export class AdapterStore {
       throw new Hmc1ProtocolError("CONFLICT","Device command already has a different result");
   }
 
+  expireTaskInteractions(account: string, task: string): void {
+    const rows = this.db.prepare(`SELECT object_id, value_json FROM projections
+      WHERE account_id = ? AND kind = 'interaction' AND deleted = 0
+      AND json_extract(value_json, '$.task_id') = ?
+      AND json_extract(value_json, '$.status') = 'open'`).all(account, task);
+    for (const row of rows) {
+      this.upsertObject(account, "interaction", String(row.object_id), {
+        ...JSON.parse(String(row.value_json)), status: "expired",
+      });
+    }
+  }
+
   pendingReplies(account:string):string[] {
     return this.db.prepare("SELECT object_id FROM projections WHERE account_id=? AND kind='reply' AND deleted=0 AND json_extract(value_json,'$.status') IN ('waiting','streaming')").all(account).map(r=>String(r.object_id));
   }
