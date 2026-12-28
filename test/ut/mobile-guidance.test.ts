@@ -47,3 +47,15 @@ test("an unresolved location needs a city even after a successful read in a prio
   assert.equal(JSON.parse(result(denied)).status, "permission_denied");
   assert.equal(deviceToolResult("read_device_calendar",denied).content,denied);
 });
+
+test("a mobile choice should unblock the requested work without inventing new prerequisites",()=>{
+  const offered=["ask_user","read_device_city","read_device_calendar","send_bot_message","save_text_artifact"];
+  const full=mobileGuidance(offered)!.guidance;
+  assert.ok(full.length<=8 && full.every(s=>s.length<=600));
+  const policy=full.find(s=>s.includes("ask_user"));
+  assert.ok(policy && policy.includes("required decision"));
+  assert.ok(policy.includes("optional preferences"));
+  assert.ok(policy.includes("Never infer consent"));
+  assert.ok(!mobileGuidance(offered.slice(1))!.guidance.some(s=>s.includes("ask_user")));
+  assert.equal(mobileGuidance(["ask_user"]),undefined);
+});
