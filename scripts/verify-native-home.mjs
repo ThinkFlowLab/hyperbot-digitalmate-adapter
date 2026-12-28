@@ -115,7 +115,7 @@ test("native Home uses a private coordinator, isolated project consultations and
     HYPERBOT_PRIVATE_SPECIALISTS:"1", DEEPSEEK_API_KEY:"", DIGITALMATE_DEEPSEEK_SEARCH_API_KEY:randomUUID() }, {cwd});
   const client = new HyperbotClient(api.address, tokens.api);
   const config = loadConfig({...profile.env,DIGITALMATE_DIAGNOSTICS:"1", DIGITALMATE_INITIAL_PERSONAL_CAPTURE:"1",
-    DIGITALMATE_INITIAL_TOOLS:"web_search,fetch_webpage,generate_pptx,ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf,read_device_city,read_device_calendar", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
+    DIGITALMATE_INITIAL_TOOLS:"web_search,fetch_webpage,generate_pptx,ask_user,save_text_artifact,get_utc_time,generate_docx,generate_pdf,generate_xlsx,read_device_city,read_device_calendar", HOST:"127.0.0.1", PORT:"0", DIGITALMATE_WORKSPACE:dir,
     HYPERBOT_API_URL:api.address, HYPERBOT_API_TOKEN:tokens.api, HYPERBOT_SDK_PATH:join(cwd,"packages/sdk"),
     API_BASE:model.url, API_KEY:"fixture"});
   let app, ws;
@@ -190,13 +190,17 @@ test("native Home uses a private coordinator, isolated project consultations and
   assert.ok((await client.memoryCapture(home.id)).enabled);
   assert.ok(!(await client.capabilities()).features.includes("group-chat"));
   const granted = (await client.listBotTools(home.id)).filter(t => t.enabled).map(t => t.name);
-  for (const name of ["web_search", "fetch_webpage", "generate_pptx"])
+  for (const name of ["web_search", "fetch_webpage", "generate_pptx", "generate_xlsx", "generate_docx", "generate_pdf"])
     assert.ok(granted.includes(name), name);
   const catalog = (await rpc("skill.list", {})).skills;
   const doc = catalog.find(s => s.skill_id === "docx");
   assert.ok(doc?.version);
   assert.deepEqual(Object.keys(doc).sort(), ["capabilities","skill_id","title","version"]);
-  assert.ok(!catalog.some(s => s.skill_id === "xlsx"));
+  assert.ok(catalog.some(s => s.skill_id === "xlsx"));
+  await client.setBotTool(home.id,"generate_xlsx",false);
+  assert.ok(!(await rpc("skill.list", {})).skills.some(s => s.skill_id === "xlsx"));
+  await client.setBotTool(home.id,"generate_xlsx",true);
+  assert.ok((await rpc("skill.list", {})).skills.some(s => s.skill_id === "xlsx"));
   id = (await client.listBots()).find(b=>b.id!==home.id)?.id;
   assert.ok(id);
   const target = {bee_id:id};
