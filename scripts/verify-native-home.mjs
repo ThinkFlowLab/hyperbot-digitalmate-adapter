@@ -57,6 +57,10 @@ test("native Home uses a private coordinator, isolated project consultations and
     }
     const result = messages.at(-1);
     const feedback = result.role === "tool" ? result.content : "";
+    if (action === "pause-memory") {
+      if (!feedback) return call("pause_memory_use",{});
+      return respond(JSON.parse(feedback).enabled === false ? "paused" : "not paused");
+    }
     if (action === "Open 工作.pdf") {
       if (feedback) return respond(feedback.includes(alpha)?"read original":"missing content");
       const refs = JSON.parse(messages.at(-1).content).conversation_uploads?.filter(f=>f.name==="工作.pdf");
@@ -360,4 +364,21 @@ test("native Home uses a private coordinator, isolated project consultations and
   const completed=await waitTask(x=>x.task_id===active.task_id && x.status==="succeeded");
   assert.equal(completed.value.run_id,ack.progress.successor_run_id);
   assert.deepEqual((await history(target)).slice(-4).map(m=>m.text),["initial review","alternate review","alternate","retried"]);
+  action="pause-memory";
+  await rpc("message.send",{text:"Pause memory on this Bot",operation_id:randomUUID()});
+  let pause;
+  for(let i=0;i<120 && !pause;i++) {
+    pause=(await snapshot()).find(x=>x.kind==="interaction" && x.value.status==="open" &&
+      x.value.kind==="approval" && x.value.text.includes("已保存的记忆"));
+    if(!pause) await sleep(100);
+  }
+  assert.ok(pause,"owner approval missing");
+  assert.deepEqual(await client.memoryUse(home.id),{enabled:true});
+  const confirmation={interaction_id:pause.value.interaction_id,expected_revision:pause.revision,
+    answer:{kind:"approval",approved:true},operation_id:randomUUID()};
+  assert.equal((await rpc("interaction.answer",confirmation)).status,"accepted");
+  assert.equal((await rpc("interaction.answer",confirmation)).status,"accepted");
+  for(let i=0;i<120 && (await history({})).at(-1)?.text!=="paused";i++) await sleep(100);
+  assert.deepEqual(await client.memoryUse(home.id),{enabled:false});
+  assert.equal((await history({})).at(-1)?.text,"paused");
 });
