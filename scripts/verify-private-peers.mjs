@@ -28,6 +28,9 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
   // Only model decisions are scripted. Tool availability, authorization, project sessions,
   // Run identities, delivery, SDK requests and mobile projections all come from real services.
   let uploadRun;
+  const hold = Promise.withResolvers();
+  const assignments = new Map();
+  const parallelRole = {name:"Archivist",description:"Index records",instructions:"Index the archive",capabilities:["indexing"]};
   const api = createApi({
     store, token, memories: store, logger: false, retriever: new KeywordMemories(), compressor: new RecentTurns(),
     modelCatalog: { async list() { return {defaultModelId:"fixture", models:[{id:"fixture"}]}; } },
@@ -37,12 +40,26 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
         assert.equal(receipt.state,"succeeded");
         return { protocol:1, runId, output:receipt.reply };
       },
-      async execute({runId, tools, input, history}) {
+      async execute({runId, tools, input, history, bot}) {
         if (input === "inspect upload") {
           uploadRun = runId;
           return { protocol:1, runId, output:"received" };
         }
         const fields = tools?.find(t => t.name === "send_bot_message")?.parameters.properties;
+        if (fields && ["slow", "fast"].includes(input)) {
+          assert.ok(fields.independent);
+          return {protocol:1,runId,continuation:"handoff",tools:[{
+            name:"send_bot_message",callId:"call",interruptId:"call",parameters:{
+              bot_id:"new",role:parallelRole,independent:true,project:input,message:input,artifact_ids:[],
+            },
+          }]};
+        }
+        if (!fields && bot.name === parallelRole.name) {
+          const {message} = JSON.parse(input);
+          assignments.set(message,{runId,botId:bot.id});
+          if (message === "slow") await hold.promise;
+          return {protocol:1,runId,output:"indexed "+message};
+        }
         if (fields && ["check", "draft", "switch", "return"].includes(input)) {
           assert.ok(fields.role && fields.project);
           const draft = input === "draft";
@@ -156,4 +173,53 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
   const direct=await checkUpload(target);
   assert.notEqual(direct,first);
   assert.ok(!(await history({})).some(m=>m.text==="private reply"));
+
+  await t.test("concurrent Home assignments retain their own receipt and activity after reconnect",async()=>{
+    async function until(check, label) {
+      for (let i=0;i<120;i++) {
+        if (await check()) return;
+        await sleep(50);
+      }
+      assert.fail(label);
+    }
+    const tasks = async () => {
+      const rows = new Map();
+      let page = await rpc("state.sync");
+      for (;;) {
+        for (const c of page.changes) if (c.kind==="task" && c.value) rows.set(c.value.task_id,c.value);
+        if (!page.has_more) return [...rows.values()];
+        page = await rpc("state.sync",{cursor:page.cursor});
+      }
+    };
+    const status = async (key,state) => {
+      const a=assignments.get(key);
+      return a && (await tasks()).some(t=>t.run_id===a.runId && t.bee_id===a.botId && t.status===state);
+    };
+    try {
+      await rpc("message.send",{operation_id:randomUUID(),text:"slow"});
+      await until(()=>status("slow","running"),"missing active slow task");
+      const msg={operation_id:randomUUID(),text:"fast"};
+      const receipt=await rpc("message.send",msg);
+      await until(()=>status("fast","succeeded"),"missing completed fast task");
+      assert.deepEqual(await rpc("message.send",msg),receipt);
+      assert.ok(await status("slow","running"));
+      assert.notEqual(assignments.get("fast").botId,assignments.get("slow").botId);
+      await until(async()=>(await history({})).some(m=>m.text==="indexed fast"),"missing fast output");
+      assert.ok(!(await history({})).some(m=>m.text==="indexed slow"));
+    } finally { hold.resolve(); }
+    await until(()=>status("slow","succeeded"),"missing completed slow task");
+    await until(async()=>(await history({})).some(m=>m.text==="indexed slow"),"missing slow output");
+    await stop();
+    await start();
+    for (const [key,a] of assignments) {
+      assert.ok(await status(key,"succeeded"));
+      const task=(await tasks()).find(row=>row.run_id===a.runId);
+      assert.equal(task.source_message_id,(await history({})).find(m=>m.author==="user" && m.text===key).message_id);
+      const items=(await rpc("activity.list",{bee_id:a.botId})).items;
+      assert.deepEqual(items.map(item=>item.kind).sort(),["dispatch","report"]);
+      assert.ok(items.every(item=>item.task_id==="task-"+a.runId));
+      assert.equal((await history({})).filter(m=>m.text==="indexed "+key).length,1);
+      assert.deepEqual(await history({bee_id:a.botId}),[]);
+    }
+  });
 });
