@@ -254,3 +254,33 @@ test("private learning requires explicit opt-in and never changes an existing Ho
     assert.equal(writes,1);
   }
 });
+
+test("mobile Home can use its deployment's display label without changing owned profiles",async()=>{
+  const home=loadConfig({DIGITALMATE_INITIAL_HOME_LABEL:"  Harbor  "}).hyperbot;
+  const bots:Record<string,unknown>[]=[];
+  const writes:string[]=[];
+  const options={...home,fetchImpl:async(url:Parameters<typeof fetch>[0],init?:RequestInit)=>{
+    if(init?.method==="GET")return Response.json(bots);
+    writes.push(String(init?.method));
+    const body=JSON.parse(String(init?.body));
+    assert.equal(body.name,"Hyperbot");
+    assert.ok(body.instructions.includes("Harbor"));
+    assert.ok(body.instructions.includes("DigitalMate"));
+    assert.ok(body.instructions.includes("model provider"));
+    assert.ok(!body.instructions.includes("Beebou"));
+    const bot={id:"owned",...body,profileVersion:1};
+    bots.push(bot);
+    return Response.json(bot);
+  }};
+  assert.equal(await new HyperbotClient(options).resolveBotId(),"owned");
+  const changed=loadConfig({DIGITALMATE_INITIAL_HOME_LABEL:"Other"}).hyperbot;
+  assert.equal(await new HyperbotClient({...changed,fetchImpl:options.fetchImpl}).resolveBotId(),"owned");
+  assert.deepEqual(writes,["POST"]);
+});
+
+test("mobile Home labels are bounded single-line deployment values",()=>{
+  for(const initialHomeLabel of ["a".repeat(65),"Brand\nSecond line","Name\u2028Line"]) {
+    assert.throws(()=>new HyperbotClient({apiUrl:"http://local",initialHomeLabel}),/display label/);
+  }
+  assert.equal(loadConfig({DIGITALMATE_INITIAL_HOME_LABEL:"   "}).hyperbot.initialHomeLabel,undefined);
+});

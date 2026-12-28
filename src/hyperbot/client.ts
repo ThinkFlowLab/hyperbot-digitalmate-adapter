@@ -82,6 +82,7 @@ export interface HyperbotClientOptions {
   apiToken?: string;
   homeBinding?: HomeBinding;
   initialTools?: string[];
+  initialHomeLabel?: string;
   initialPersonalCapture?: boolean;
   fetchImpl?: typeof fetch;
   reconnectDelayMs?: number;
@@ -115,6 +116,11 @@ export class HyperbotClient {
   constructor(options: HyperbotClientOptions) {
     this.homeBinding = options.homeBinding;
     this.initialPersonalCapture = options.initialPersonalCapture === true;
+    this.initialHomeLabel = options.initialHomeLabel?.trim() || undefined;
+    if (this.initialHomeLabel && (this.initialHomeLabel.length > 64 ||
+        Array.from(this.initialHomeLabel).some(c => c < " " || c === "\u2028" || c === "\u2029"))) {
+      throw new Error("Invalid initial Home display label");
+    }
     this.initialTools = options.initialTools ?? ["get_utc_time", "ask_user", "save_text_artifact"];
     this.apiUrl = options.apiUrl.replace(/\/+$/, "");
     this.apiToken = options.apiToken;
@@ -157,6 +163,7 @@ export class HyperbotClient {
   private readonly homeBinding?: HomeBinding;
   private readonly initialPersonalCapture: boolean;
   private readonly initialTools: string[];
+  private readonly initialHomeLabel?: string;
   private resolving?: Promise<string>;
 
   async listSkills(bot: string, chat: string): Promise<unknown> {
@@ -195,6 +202,12 @@ export class HyperbotClient {
       home = await this.requestJson<VisibleBot>("POST", "/v1/bots", {
         name: "Hyperbot",
         enabledTools: this.initialTools,
+        ...(this.initialHomeLabel && {instructions:
+          "You are the user's personal assistant in DigitalMate. Your display name is " +
+          JSON.stringify(this.initialHomeLabel) + ". Use this identity when introducing yourself. " +
+          "Distinguish your role from the model provider. Describe access in user-facing terms. " +
+          "The service workspace is separate from phone storage. A server path alone proves no access to a phone or repository. " +
+          "Explain these boundaries without probing files, listing tool names or speculating about deployment details."}),
         ...(this.initialPersonalCapture && { personalCapture: true }),
       }, {"idempotency-key":"digitalmate-home-v2"});
     } else if (home.name === "Hyperbot" && home.profileVersion === 1 &&

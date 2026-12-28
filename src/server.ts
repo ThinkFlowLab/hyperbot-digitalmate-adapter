@@ -140,6 +140,7 @@ export function createAdapterServer(options: AdapterServerOptions): {
       apiUrl: config.hyperbot.apiUrl,
       apiToken: config.hyperbot.apiToken,
       initialPersonalCapture: config.hyperbot.initialPersonalCapture,
+      initialHomeLabel: config.hyperbot.initialHomeLabel,
       initialTools: config.hyperbot.initialTools,
       homeBinding: store,
     });
