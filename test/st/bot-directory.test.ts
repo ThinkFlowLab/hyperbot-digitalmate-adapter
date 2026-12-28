@@ -67,3 +67,69 @@ test("invisible, shared, and Home IDs cannot be targeted as Bees", async (t) => 
   }
   assert.equal(a.targets.length, 0);
 });
+
+test("direct quotes resolve the intended bot run and preserve mobile IDs on replay", async t => {
+  const a = fixture();
+  t.after(() => a.close());
+  const bee = {bee_id:"worker"};
+  await a.send(bee);
+  a.terminal[0]!();
+  const [user, reply] = (await a.rpc("message.list",bee)).messages;
+  const quotes: Array<string | undefined> = [];
+  const send = a.client.sendMessage.bind(a.client);
+  a.client.sendMessage = (id,input) => {
+    quotes.push(input.replyToMessageId);
+    return send(id,input);
+  };
+  let lookups = 0;
+  a.client.findBotMessageId = async (id,bot,run) => {
+    lookups++;
+    assert.equal(id,a.targets[0]);
+    assert.equal(bot,"worker");
+    assert.equal(reply.message_id,"bee-conversation:msg-a-" + run);
+    return "canonical";
+  };
+  const params = {...bee,operation_id:crypto.randomUUID(),text:"follow up",reply_to:reply.message_id};
+  const receipt = await a.send(params);
+  assert.equal(receipt.status,"accepted");
+  assert.deepEqual(await a.send(params),receipt);
+  assert.equal((await a.rpc("message.list",bee)).messages.at(-1).reply_to,reply.message_id);
+  a.terminal[1]!();
+  await a.send({...bee,reply_to:user.message_id});
+  assert.deepEqual(quotes,["canonical",user.message_id.slice("bee-conversation:".length)]);
+  assert.equal(lookups,1);
+});
+
+test("a missing bot quote in a new context cannot fall back to plain text", async t => {
+  const a = fixture();
+  t.after(() => a.close());
+  await a.send();
+  a.terminal[0]!();
+  const reply_to = (await a.rpc("message.list",{})).messages.at(-1).message_id;
+  await a.rpc("context.reset",{operation_id:crypto.randomUUID(),expected_generation:1});
+  let lookup: string | undefined;
+  a.client.findBotMessageId = async id => { lookup=id; return undefined; };
+  const result = await a.send({reply_to});
+  assert.equal(result.error.code,"NOT_FOUND");
+  assert.ok(lookup && lookup !== a.targets[0]);
+  assert.equal(a.targets.length,1);
+});
+
+test("chat lookup pages by cursor, requires bot and run, and bounds cyclic history", async t => {
+  const output = {runId:"right",authorKind:"bot",authorId:"worker",text:"Done"};
+  const a = fixture(":memory:",async input => {
+    const url = new URL(String(input));
+    assert.equal(url.pathname,"/v1/conversations/a%2Fb/chat");
+    if (url.searchParams.get("before")==="b+&") {
+      return Response.json({messages:[{...output,id:"expected"}],before:"b+&"});
+    }
+    return Response.json({messages:[
+      {...output,id:"other",authorId:"other"},
+      {...output,id:"user",authorKind:"user"},
+      {...output,id:"later",runId:"later"},
+    ],before:"b+&"});
+  });
+  t.after(() => a.close());
+  assert.equal(await a.client.findBotMessageId("a/b","worker","right"),"expected");
+  await assert.rejects(a.client.findBotMessageId("a/b","worker","missing"),/lookup/);
+});

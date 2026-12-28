@@ -58,6 +58,10 @@ test("native Home uses a private coordinator, isolated project consultations and
     }
     const result = messages.at(-1);
     const feedback = result.role === "tool" ? result.content : "";
+    if (action === "quote-history") {
+      const quote = JSON.parse(result.content).quoted_message;
+      return respond(quote?.text === delivered ? "quoted" : "missing");
+    }
     if (action === "weather-check") {
       assert.ok(system.includes('Your display name is "Mobile Home"'));
       if (!feedback) {
@@ -175,10 +179,10 @@ test("native Home uses a private coordinator, isolated project consultations and
   }
   // This scenario spans more than the default 30-message page.
   const history = async target => (await rpc("message.list",{limit:100,...target})).messages;
-  const send = async (step, author, expected, target = {}) => {
+  const send = async (step, author, expected, target = {}, replyTo) => {
     action = step;
     const before = (await history(target)).length;
-    const params = {operation_id:randomUUID(), text:step, ...target};
+    const params = {operation_id:randomUUID(), text:step, ...target, reply_to:replyTo};
     const receipt = await rpc("message.send", params);
     assert.equal(receipt.status,"accepted");
     if (step === "send") assert.deepEqual(await rpc("message.send", params),receipt);
@@ -193,7 +197,7 @@ test("native Home uses a private coordinator, isolated project consultations and
     assert.fail("Missing reply for " + step);
   };
   await start();
-  await send("first","beebou",delivered);
+  const firstReply = await send("first","beebou",delivered);
   const task = (await snapshot()).find(x=>x.kind==="task" && x.value?.run_id)?.value;
   assert.ok(task);
   const trace = await rpc("diagnostic.trace",{task_id:task.task_id,run_id:task.run_id});
@@ -203,6 +207,7 @@ test("native Home uses a private coordinator, isolated project consultations and
   const home = (await client.listBots()).find(bot => bot.name === "Hyperbot");
   assert.ok(home);
   await send("weather-check","beebou","invalid_input");
+  await send("quote-history","beebou","quoted",{},firstReply.message_id);
   assert.ok((await client.memoryCapture(home.id)).enabled);
   assert.ok(!(await client.capabilities()).features.includes("group-chat"));
   const granted = (await client.listBotTools(home.id)).filter(t => t.enabled).map(t => t.name);
