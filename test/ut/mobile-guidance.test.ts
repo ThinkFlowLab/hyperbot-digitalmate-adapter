@@ -113,3 +113,9 @@ test("denied city reads finish with a text question and leave safety decisions i
   assert.ok(value.next.includes("plain text reply"));
   assert.ok(value.next.includes("Do not open a decision card"));
 });
+
+test("mobile identity explanations rely on the current session without searching private history",()=>{
+  const text=mobileGuidance(["read_device_city","ask_user"])!.guidance.join(" ");
+  assert.ok(text.includes("never history for account or login status"));
+  assert.ok(text.includes("Honor text-only requests"));
+});

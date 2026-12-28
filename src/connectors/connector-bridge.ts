@@ -48,7 +48,7 @@ export class ConnectorBridge {
   private readonly gateway: Hmc1Gateway;
   private readonly enabledProviders: Set<ConnectorProvider>;
   private readonly oauthCallbackUrl: string;
-  private readonly attempts = new Map<string, AuthorizationAttempt>();
+  private readonly attempts = new Map<string, {attempt: AuthorizationAttempt; revision?: number}>();
 
   constructor(options: ConnectorBridgeOptions) {
     this.gateway = options.gateway;
@@ -93,10 +93,21 @@ export class ConnectorBridge {
       throw new Hmc1ProtocolError("UNSUPPORTED", fault.message, { trace_id: fault.trace_id });
     }
 
+    const selected = params.connection_id;
+    let revision: number | undefined;
+    if (selected !== undefined) {
+      if (!isValidId(selected)) throw new Hmc1ProtocolError("INVALID_ARGUMENT", "Invalid connection_id");
+      const row = this.gateway.store.getObject<ConnectionRecord>(session.accountId, "connection", selected);
+      if (!row || row.deleted || row.value.connection_id !== selected || row.value.provider !== provider)
+        throw new Hmc1ProtocolError("NOT_FOUND", "Connection not found");
+      revision = row.revision;
+    }
+
     const attemptId = `att_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const userCode = crypto.randomBytes(4).toString("hex").toUpperCase();
     const attempt: AuthorizationAttempt = {
       attempt_id: attemptId,
+      ...(selected !== undefined ? {connection_id: selected} : {}),
       provider,
       status: "waiting",
       stage: "consent",
@@ -112,7 +123,7 @@ export class ConnectorBridge {
       effect: { kind: "authorization", attempt_id: attemptId },
     };
     this.gateway.store.saveAttempt(session.accountId, attemptId, provider, false, receipt);
-    this.attempts.set(JSON.stringify([session.accountId,attemptId]), attempt);
+    this.attempts.set(JSON.stringify([session.accountId,attemptId]), {attempt,revision});
     return receipt;
   }
 
@@ -121,8 +132,14 @@ export class ConnectorBridge {
     if (!meta || !VALID_PROVIDERS.has(meta.provider))
       throw new Hmc1ProtocolError("NOT_FOUND", "Authorization attempt not found");
     const key = JSON.stringify([account,attemptId]);
-    const current = this.attempts.get(key);
-    if (!meta.cancelled && current && current.expires_at && Date.parse(current.expires_at) > Date.now()) return current;
+    const live = this.attempts.get(key);
+    const current = live?.attempt;
+    if (!meta.cancelled && current?.expires_at && Date.parse(current.expires_at) > Date.now()) {
+      if (!current.connection_id) return current;
+      const row = this.gateway.store.getObject<ConnectionRecord>(account, "connection", current.connection_id);
+      if (row && !row.deleted && row.revision === live?.revision && row.value.provider === current.provider)
+        return current;
+    }
     // A restart discards the live challenge. Only a fresh start can issue a new one.
     this.attempts.delete(key);
     return { attempt_id:attemptId, provider:meta.provider as ConnectorProvider,
