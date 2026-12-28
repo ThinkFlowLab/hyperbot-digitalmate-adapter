@@ -195,3 +195,45 @@ test("retried clarification survives inbox refresh, rejects old run and serializ
   assert.equal(settled.filter(x=>x.status==="fulfilled").length,1);
   assert.equal(a.store.getObject("a","interaction","current")?.value.status,"answered");
 });
+
+test("steering honors the selected revision and never replaces an ended run",async t=>{
+  const a=fixture();
+  t.after(()=>a.close());
+  const h=host(a);
+  const old=(await a.send({bee_id:"worker",text:"work"})).operation_id;
+  const task_id="task-"+old;
+  const original=h.task(old);
+  const current=a.store.upsertObject("a","task",task_id,{...original.value,title:"updated"});
+  let writes=0;
+  a.client.steerRun=async(runId,p)=>{
+    assert.equal(runId,old);
+    writes++;
+    return {id:"native",attempt:p.expectedAttempt,status:"received",runId};
+  };
+  const submit=(revision:number)=>a.rpc("task.control",{...fresh(),task_id,run_id:old,
+    expected_revision:revision,action:"steer",text:"change"});
+  await assert.rejects(submit(original.revision),/changed/);
+  assert.equal(writes,0);
+  assert.equal((await submit(current.revision)).progress.phase,"applied");
+  h.runs.get(old)!.state="succeeded";
+  h.streams.get(old)!();
+  await assert.rejects(submit(current.revision),/changed/);
+  await assert.rejects(submit(h.task(old).revision),/unavailable/);
+  assert.equal(writes,1);
+  assert.deepEqual(h.calls,["work"]);
+  assert.equal(a.store.reservations("a").length,0);
+});
+
+test("steering ignores a receipt for a different attempt even on later polls",async t=>{
+  const a=fixture();
+  t.after(()=>a.close());
+  const h=host(a);
+  const id=(await a.send({bee_id:"worker"})).operation_id;
+  const wrong={id:"wrong",attempt:2,status:"received",runId:id};
+  a.client.steerRun=async()=>wrong;
+  a.client.steering=async()=>[wrong];
+  const op={...fresh(),task_id:"task-"+id,run_id:id,action:"steer",text:"update"};
+  await assert.rejects(a.rpc("task.control",op),/receipt/);
+  assert.equal(a.store.steeringLink("a",op.operation_id),undefined);
+  assert.equal(h.calls.length,1);
+});

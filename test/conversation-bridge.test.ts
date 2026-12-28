@@ -362,6 +362,7 @@ test("reply.stop, task.control (steer, stop, UNSUPPORTED), context.reset, histor
       text: "Focus on summary",
     });
     assert.equal((steerRes.result as Record<string, unknown>).status, "accepted");
+    assert.equal(((steerRes.result as Record<string, unknown>).progress as {phase:string}).phase, "pending_apply");
     assert.equal(steerCalls, 1);
 
     // task.control unsupported action -> UNSUPPORTED
