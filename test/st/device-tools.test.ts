@@ -141,3 +141,26 @@ test("expiry only cancels on the device receiving the read", async t => {
     {only:phone,timeoutMs:20}),/timed out/);
   assert.deepEqual(events,["device.request","device.cancel"]);
 });
+
+test("only an authorized complete calendar read can establish an empty interval",async t=>{
+  const a=fixture(), phone=session();
+  const bridge=new DeviceBridge(a.gateway), tools=new DeviceTools(a.client,bridge);
+  t.after(()=>{bridge.close();a.close();});
+  a.client.getRun=async id=>({id,conversationId:"chat",botId:"home",state:"running"});
+  tools.bind("root",{session:phone,bot:"home",conversation:"chat",source:"message"});
+  const commands:string[]=[];
+  let response:Record<string,unknown>={status:"ok"};
+  a.gateway.emitEvent=(_,event,data)=>{
+    assert.equal(event,"device.request");
+    commands.push(String(data.kind));
+    void a.gateway.dispatch("device.result",{...data,...response},phone);
+  };
+  const read=(callId:string)=>tools.read({...calendar,callId});
+  assert.deepEqual(await read("missing"),{status:"unavailable"});
+  response={status:"ok",events:[],truncated:true};
+  assert.deepEqual(await read("partial"),response);
+  response={status:"ok",events:[],truncated:false};
+  assert.deepEqual(await read("complete"),response);
+  assert.deepEqual(await tools.read({...calendar,callId:"unsupported",name:"write_device_calendar"}),{status:"unavailable"});
+  assert.deepEqual(commands,Array(3).fill("calendar.read"));
+});
