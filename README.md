@@ -135,3 +135,9 @@ With the managed mobile extension, the dedicated `DIGITALMATE_DEEPSEEK_SEARCH_AP
 On a dedicated deployment with the owner's consent, set `DIGITALMATE_INITIAL_PERSONAL_CAPTURE=1` to opt a newly created Home Bot into private learning. Omission preserves inherited policy. Existing Bots retain their memory settings and grants. Owner exclusions still apply. Use the Hyperbot SDK to manage an existing Bot.
 
 Home uses personal memory. A reset of a chat starts a fresh project scope and preserves authorized personal preferences. Consultations do not enable memory capture on peers.
+
+### Named-place weather
+
+The managed mobile extension exposes the read-only `weather` tool. Grant it explicitly to the intended Bot. To enable it when provisioning a new Home, include `weather` in `DIGITALMATE_INITIAL_TOOLS` alongside the existing grants. The read uses fixed Open-Meteo geocoding and forecast endpoints. The deployment needs HTTPS egress to `geocoding-api.open-meteo.com` and `api.open-meteo.com`. Use this keyless integration only where the [Open-Meteo terms](https://open-meteo.com/en/terms) permit it.
+
+Supply a public city or district name, its optional parent region and two-letter country code, and one to seven days starting on the place's local date. Use the parent city for a district. The tool sends the place name and optional country to geocoding and uses the resulting public locality coordinates for the forecast. Never supply addresses or personal data. Phone city access requires a separate permission. Unresolved or ambiguous places require clarification. Forecasts include local dates, weather conditions, daily temperature extremes and precipitation. Missing precipitation probability remains unknown. Credit Open-Meteo for weather and GeoNames for location data.

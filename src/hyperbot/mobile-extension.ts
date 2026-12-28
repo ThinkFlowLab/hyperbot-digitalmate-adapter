@@ -1,5 +1,6 @@
 // ServerExtensionV1 in Hyperbot's own process. Resolve the matching runtime
 // next to the SDK so plugin registration uses the host's service identities.
+import { forecast, weatherTool } from "./weather.js";
 import { deviceToolResult, mobileGuidance } from "./mobile-guidance.js";
 import { request } from "node:http";
 import { resolve } from "node:path";
@@ -47,9 +48,9 @@ export default {
     activate(host:{contribute:(key:unknown,value:unknown)=>void}) {
       host.contribute(toolServices.registered,{
         implementation:{id:"mobile-tools",version:"1"},
-        definitions:()=>providers,
+        definitions:()=>[...providers,weatherTool],
         available:(_name:string,s:Scope)=>!!s.conversationId && !s.groupId,
-        execute:invoke,
+        execute:(name:string,args:unknown,scope:Scope)=>name==="weather" ? forecast(args,scope.signal) : invoke(name,args,scope),
       });
       host.contribute(runHookServices.policies,(_scope:Scope,names:string[])=>mobileGuidance(names));
     },
