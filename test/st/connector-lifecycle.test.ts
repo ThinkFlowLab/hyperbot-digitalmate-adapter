@@ -73,3 +73,37 @@ test("connection projection checks account, revision and idempotent subscription
   assert.deepEqual(await a.rpc("connection.remove",del),await a.rpc("connection.remove",del));
   await assert.rejects(check(),code("NOT_FOUND"));
 });
+
+test("reauthorization binds the selected account and never silently switches providers",async t=>{
+  const a=open();
+  t.after(a.close);
+  const connection_id=randomUUID();
+  const connection={connection_id,status:"disconnected",provider:"google",subscribed:false};
+  const save=(provider:string)=>a.store.upsertObject("a","connection",connection_id,{...connection,provider});
+  const select=()=>({...start(),connection_id});
+  const begin=()=>a.rpc("connection.start",select());
+  await assert.rejects(begin(),code("NOT_FOUND"));
+  save("microsoft");
+  await assert.rejects(begin(),code("NOT_FOUND"));
+  save("google");
+  await assert.rejects(a.rpc("connection.start",select(),"b"),code("NOT_FOUND"));
+  const request=select();
+  const receipt=await a.rpc("connection.start",request);
+  assert.deepEqual(await a.rpc("connection.start",request),receipt);
+  const {attempt_id}=receipt.effect;
+  const poll=()=>a.rpc("connection.getAttempt",{attempt_id});
+  const waiting=await poll();
+  assert.equal(waiting.connection_id,connection_id);
+  assert.equal(waiting.status,"waiting");
+  save("microsoft");
+  const expired=await poll();
+  assert.equal(expired.status,"expired");
+  assert.ok(!expired.user_code && !expired.url);
+  save("google");
+  assert.equal((await poll()).status,"expired");
+  const second=(await begin()).effect.attempt_id;
+  assert.notEqual(second,attempt_id);
+  await a.rpc("connection.cancel",{attempt_id:second,operation_id:randomUUID()});
+  assert.equal((await a.rpc("connection.getAttempt",{attempt_id:second})).status,"cancelled");
+  assert.deepEqual((await a.rpc("connection.check",{connection_id})).connection,connection);
+});
