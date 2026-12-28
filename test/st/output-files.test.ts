@@ -68,3 +68,52 @@ test("mobile file hints require matching bytes and preserve opaque downloads",as
   assert.equal(infer("broken.pdf",Buffer.from("%PDF-1.6\n")),opaque);
   assert.equal(infer("renamed.docx",Buffer.from("not a ZIP")),opaque);
 });
+
+test("reconnect retries only a truncated download from the committed run",async t=>{
+  const dir=mkdtempSync(join(tmpdir(),"dm-recover-output-"));
+  const file=join(dir,"adapter.db");
+  const sender=fixture(file);
+  const op=(await sender.send()).operation_id;
+  const id=String(sender.store.listObjects("a","task")[0]!.value.run_id);
+  sender.close();
+  const csv=Buffer.from("city,total\n杭州,2\n");
+  let downloads=0;
+  const a=fixture(file,async (input,init)=>{
+    assert.equal(init?.method??"GET","GET");
+    const path=new URL(String(input)).pathname;
+    if(path==="/v1/runs/"+id+"/artifacts")
+      return Response.json([{id:"export",runId:id,name:"table.csv",mediaType:"text/plain",size:csv.length}]);
+    if(path==="/v1/artifacts/export/download")return new Response(++downloads===1?csv.subarray(0,3):csv);
+    throw Error(path);
+  });
+  const files=new FileService({workspaceDir:dir,store:a.store,gateway:a.gateway});
+  t.after(()=>{files.close();a.close();rmSync(dir,{recursive:true,force:true});});
+  a.bridge.setFileResolver(files);
+  a.client.getRun=async run=>{assert.equal(run,id);return {id,state:"succeeded",output:"exported"};};
+  await Promise.all([a.bridge.reconcileReply("a",op),a.bridge.reconcileReply("a",op)]);
+  await a.bridge.reconcileReply("a",op);
+  assert.equal(downloads,2);
+  assert.equal(a.targets.length,0);
+  const result=(await a.rpc("message.list",{})).messages.at(-1);
+  assert.equal(result.text,"exported");
+  assert.equal(result.files.length,1);
+  const [ref]=result.files;
+  const saved=files.getVersionBytes("a",ref.file_id,ref.version);
+  assert.deepEqual(saved.bytes,csv);
+  assert.equal(saved.sizeBytes,csv.length);
+  assert.equal(saved.mediaType,"text/csv");
+  assert.equal((await a.rpc("artifact.listRecent",{})).items.length,1);
+});
+
+test("delivery recovery bounds retries and respects authorization and size limits",async()=>{
+  for(const [status,expected] of [[503,2],[403,1],[413,1],[200,1]] as const) {
+    let calls=0;
+    const client=new HyperbotClient({apiUrl:"http://local",fetchImpl:async()=>{
+      calls++;
+      return new Response("oversized",{status});
+    }});
+    const file={id:"id",runId:"r",name:"result",mediaType:"text/plain",size:2};
+    await assert.rejects(client.recoverOutput(file,AbortSignal.timeout(1000)));
+    assert.equal(calls,expected);
+  }
+});
