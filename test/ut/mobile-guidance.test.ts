@@ -55,6 +55,8 @@ test("a mobile choice should unblock the requested work without inventing new pr
   const policy=full.find(s=>s.includes("ask_user"));
   assert.ok(policy && policy.includes("required decision"));
   assert.ok(policy.includes("optional preferences"));
+  assert.ok(policy.includes("user requested") && policy.includes("one per card"));
+  assert.ok(policy.includes("reversible draft") && policy.includes("without extra cards"));
   assert.ok(policy.includes("Never infer consent"));
   assert.ok(!mobileGuidance(offered.slice(1))!.guidance.some(s=>s.includes("ask_user")));
   assert.equal(mobileGuidance(["ask_user"]),undefined);
