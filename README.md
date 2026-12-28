@@ -167,3 +167,14 @@ Run `HYPERBOT_TEST_ROOT=/absolute/path/to/hyperbot sh scripts/verify-lifecycle.s
 The benchmark makes ten fresh workspaces by default. It records process launch to completed sync, first session frame to the last sync page, and on Linux the time from SIGCONT through reconnect and delta sync at the saved cursor. Only the first-frame metric uses the six-second target. A failed RPC, stalled cursor or lost delta fails the check. The readiness endpoint is a loopback fixture. SIGSTOP is a local process check.
 
 For provider acceptance use a fresh, exclusive test SFS mount and run the lock probe from the mounted runtime. Verify a concurrent contender on another runtime cannot take the same lock. Seed synthetic receipts, push registrations and a scheduled follow-up in both chats. Save cursors, let the configured 600-second idle interval expire and confirm pause in the runtime control plane. Record actual wake traffic and delivery times before opening a phone session. Confirm each due item is delivered once, then reconnect, compare registrations and operation receipts, stop gracefully, inspect the checkpoint and reopen the databases. Collect fresh-activation and resumed measurements separately. Record provider checks as unverified when a sandbox, mount or wake mechanism is absent.
+
+### Verifying two native assignments
+
+Run `pnpm test:hyperbot` using the cross-repository setup. The private peer fixture sends two independent assignments with the same project label, reconnects and reads both histories. The evidence check in `scripts/private-evidence.mjs` uses the following joins within one authorized session.
+
+1. Match the private Home conversation, coordinator Bot and parent run to its source message using the SDK conversation page.
+2. Require two different child run receipts and two different authorized recipients. Join each terminal tool result to the corresponding child ID, Bot, parent run and output. Confirm the adapter task has the same source, run and recipient.
+3. Match each completed Home message to the original source and the actual parent result. Reject missing, unrelated and reused evidence.
+4. Measure the intersection of child execution intervals on a common monotonic clock. Zero means sequential execution. Missing intervals leave timing unknown even with two valid completions. The fixture captures these timestamps inside runtime execution. Message delivery order and sampled state logs cannot establish precise execution times.
+
+Keep native evidence separate from legacy dispatch and terminal checkpoints. This verifier never changes a platform score or generates a substitute event.
