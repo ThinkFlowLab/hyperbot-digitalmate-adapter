@@ -181,3 +181,33 @@ test("the generic run and action streams resume at separate account cursors and 
   assert.equal(a.store.feedPosition("other","runs"),99);
   assert.equal(a.store.listObjects("a","message").length,0);
 });
+
+test("direct scheduled output resumes on its own binding and never appears in Home", async t => {
+  const a=fixture();
+  const actions=new InteractionBridge({gateway:a.gateway,hyperbot:a.client});
+  t.after(()=>{actions.close();a.close();});
+  const bee={bee_id:"worker"};
+  await a.send(bee);
+  a.terminal[0]!();
+  const conversationId=a.targets[0]!;
+  const run={id:"due",state:"succeeded",triggerSource:"schedule",botId:"worker",conversationId};
+  a.client.getRun=async()=>run;
+  a.client.sdk={
+    conversationChat:async()=>({
+      runs:[{run,sourceMessageId:"due-input"}],
+      messages:[{id:"delivery",runId:run.id,authorKind:"bot",authorId:"worker",at:new Date().toISOString(),text:"due"}],
+    }),
+  } as unknown as RuntimeSdk;
+  const pushes:string[]=[];
+  const feed=new BackgroundFeed(a.gateway,a.client,actions,a.bridge.directory,async()=>[],(_,id)=>pushes.push(id));
+  const event={id:99,runId:run.id,type:"run.state_changed",state:run.state};
+  const paused=new AbortController();
+  paused.abort();
+  await feed.consume("a","runs",event,paused.signal);
+  assert.equal(a.store.feedPosition("a","runs"),0);
+  await feed.consume("a","runs",event,signal);
+  await feed.consume("a","runs",event,signal);
+  assert.deepEqual(pushes,["due"]);
+  assert.equal((await a.rpc("message.list",bee)).messages.at(-1).text,"due");
+  assert.equal((await a.rpc("message.list",{})).messages.length,0);
+});
