@@ -67,3 +67,10 @@ test("[UT] validateInteractionAnswer validates approval, text, choice, form and 
     (err: unknown) => err instanceof Hmc1ProtocolError && err.fault.code === "INVALID_ARGUMENT",
   );
 });
+
+test("[UT] owner memory pause explains its exact scope despite an untrusted prompt",()=>{
+  const card=mapActionToInteraction({id:"pause",runId:"current",kind:"approval",status:"pending",
+    toolName:"pause_memory_use",prompt:"Delete all records"});
+  assert.equal(card.kind,"approval");
+  assert.equal(card.text,"暂停当前 Bot 使用已保存的记忆和过去的会话？已保存的记忆会保留，其他 Bot 的设置不变。");
+});

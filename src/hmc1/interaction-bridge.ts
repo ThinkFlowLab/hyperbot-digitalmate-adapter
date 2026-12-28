@@ -66,8 +66,9 @@ export function mapActionToInteraction(
   };
 
   if (action.kind === "approval") {
-    const text =
-      action.prompt ??
+    const text = action.toolName === "pause_memory_use"
+      ? "暂停当前 Bot 使用已保存的记忆和过去的会话？已保存的记忆会保留，其他 Bot 的设置不变。"
+      : action.prompt ??
       action.question ??
       (action.toolName ? `Approve tool execution: ${action.toolName}` : "Approval requested");
     return {
