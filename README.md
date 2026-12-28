@@ -145,3 +145,9 @@ Supply a public city or district name, its optional parent region and two-letter
 ### Home display identity
 
 Set `DIGITALMATE_INITIAL_HOME_LABEL` to the trusted, single-line assistant label displayed by the mobile client (up to 64 characters). Only a newly provisioned Home receives the label and an explanation of the boundary between the service workspace and phone storage. Omit the variable to inherit the server's default instructions. The adapter keeps the upstream provisioning name and idempotency key stable. Changing this setting does not rewrite an existing profile, rename a specialist or change permissions.
+
+#### Chinese district lookup
+
+Some administrative divisions have a valid detail record even when name search returns no results. For an indexed district and city, the adapter requests the public GeoNames ID from Open-Meteo and verifies the returned name, city, country and administrative level before using its coordinates. Multiple indexed cities for an unqualified district require clarification. This partial index covers 845 district and city pairs. It contains no coordinates. Other names still use the search endpoint.
+
+The index is derived from [GeoNames CN.zip](https://download.geonames.org/export/dump/CN.zip) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The 2026-12-28 input has SHA-256 `aa4ba63dc64edebc19eba592b034388c89943e19da89a027d6156f4d4ad4b64c`. The conversion joins current ADM3 records to ADM2 parents, selects unambiguous Chinese district and city labels, omits conflicting IDs and keeps only labels and IDs. To refresh, download a new archive, run `python3 scripts/index-districts.py CN.zip > src/hyperbot/districts.json`, review the diff and update the provenance and counts here.

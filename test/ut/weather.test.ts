@@ -35,14 +35,14 @@ test("weather selects the requested region and preserves local dates, zeroes and
   assert.equal(calls[1]?.searchParams.get("forecast_days"),"3");
 });
 test("district search preserves the given name and requires a matching parent",async()=>{
-  const district={...seat,name:"青浦区",admin1:"上海市",admin2:"上海市",feature_code:"PPLA3"};
+  const district={...seat,name:"示例区",admin1:"上海市",admin2:"上海市",feature_code:"PPLA3"};
   const a=scenario([district]);
-  const result=await a.run({place:"青浦",region:"上海"});
-  assert.equal(result.place_query,"青浦");
-  assert.equal(a.calls[0]?.searchParams.get("name"),"青浦");
-  assert.equal(result.location.name,"青浦区");
+  const result=await a.run({place:"示例",region:"上海"});
+  assert.equal(result.place_query,"示例");
+  assert.equal(a.calls[0]?.searchParams.get("name"),"示例");
+  assert.equal(result.location.name,"示例区");
   const b=scenario([district]);
-  assert.equal((await b.run({place:"青浦区",region:"杭州"})).status,"location_not_found");
+  assert.equal((await b.run({place:"示例区",region:"杭州"})).status,"location_not_found");
   assert.ok(b.calls.every(u=>u.hostname==="geocoding-api.open-meteo.com"));
 });
 test("ambiguous places need clarification, unmatched districts never fall back to their city",async()=>{
@@ -72,4 +72,47 @@ test("a same-name island cannot displace the unique regional seat",async()=>{
   const result=await a.run({place:seat.name});
   assert.equal(result.status,"ok");
   assert.equal(result.days[0].condition,"overcast");
+});
+
+test("homonymous districts use distinct GeoNames IDs and verify their city before forecasting",async()=>{
+  for(const [region, id] of [["北京市",1815402],["长春市",6587793]] as const) {
+    const run=async (parent:string, place:string)=>{
+      let forecasts=0;
+      const result=await forecast({place,region:region.slice(0,-1)},new AbortController().signal,async url=>{
+        if(url.pathname==="/v1/get"){
+          assert.equal(url.searchParams.get("id"),String(id));
+          return Response.json({...seat,id,name:"朝阳区",feature_code:"ADM3",admin2:parent});
+        }
+        assert.equal(url.hostname,"api.open-meteo.com");
+        forecasts++;
+        return Response.json({timezone:seat.timezone,daily:data});
+      },time);
+      return [JSON.parse(result.content).status,forecasts];
+    };
+    assert.deepEqual(await run(region,"朝阳区"),["ok",1]);
+    assert.deepEqual(await run(region,"朝阳"),["ok",1]);
+    assert.deepEqual(await run("其他市","朝阳区"),["location_not_found",0]);
+  }
+  const a=scenario([]);
+  const ambiguous=await a.run({place:"朝阳区"});
+  assert.equal(ambiguous.status,"ambiguous");
+  assert.deepEqual(ambiguous.candidates.map((x:any)=>x.admin2),["北京市","长春市"]);
+  assert.equal(a.calls.length,0);
+  assert.equal((await a.run({place:"朝阳区",country:"JP",region:"北京"})).status,"location_not_found");
+  assert.ok(a.calls.every(url=>url.pathname==="/v1/search"));
+});
+
+test("a bare district name with its city keeps the user query and verifies the full name",async()=>{
+  const result=await forecast({place:"青浦",region:"上海"},new AbortController().signal,async url=>{
+    if(url.pathname==="/v1/get"){
+      assert.equal(url.searchParams.get("id"),"1797797");
+      return Response.json({...seat,id:1797797,name:"青浦区",admin1:"上海市",admin2:"上海市",feature_code:"ADM3"});
+    }
+    assert.equal(url.hostname,"api.open-meteo.com");
+    return Response.json({timezone:seat.timezone,daily:data});
+  },time);
+  const value=JSON.parse(result.content);
+  assert.equal(value.place_query,"青浦");
+  assert.equal(value.location.name,"青浦区");
+  assert.equal(value.location.admin2,"上海市");
 });
