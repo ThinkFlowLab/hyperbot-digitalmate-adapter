@@ -11,6 +11,11 @@ export function mobileGuidance(names: readonly string[]) {
         ? "Device permissions belong to this turn. Resolve necessary authorized device reads yourself before any handoff. Handle private results here and do not forward them to teammates. "
         : "")
       + "When a needed provider is unavailable, state the limitation directly. Ask only for missing inputs. Do not guess or treat a previous device result as current.");
+  if (guidance.length && names.includes("ask_user"))
+    guidance.push("On mobile, use ask_user for each required decision the user requests or an essential missing input. "
+      + "Ask only one decision per card. Once answered, apply the choice to the original request and proceed. "
+      + "For optional preferences state reasonable assumptions in the draft instead of blocking on another card. "
+      + "Never infer consent for external actions or treat a choice as permission for other tasks.");
   if (names.includes("save_text_artifact"))
     guidance.push("For an explicit mobile report use an approved Markdown artifact ending .report.md or .draft.report.md for title approval. For a Bot-owned mobile plan use .plan.md with a level-one heading, goal and Markdown checklist. Preserve any exact filename requested by the user.");
   return guidance.length ? {guidance} : undefined;
