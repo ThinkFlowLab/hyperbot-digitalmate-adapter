@@ -294,6 +294,25 @@ export class HyperbotClient {
     return Buffer.concat(chunks);
   }
 
+  async findBotMessageId(conversationId: string, botId: string, runId: string): Promise<string | undefined> {
+    let before: string | undefined;
+    const seen = new Set<string>();
+    for (let i = 0; i < 32; i++) {
+      const query = before ? `?before=${encodeURIComponent(before)}` : "";
+      const page: Awaited<ReturnType<RuntimeSdk["conversationChat"]>> = this.sdk
+        ? await this.sdk.conversationChat(conversationId, before)
+        : await this.requestJson("GET", `/v1/conversations/${encodeURIComponent(conversationId)}/chat${query}`);
+      const message = page.messages.find(m =>
+        m.runId === runId && m.authorKind === "bot" && m.authorId === botId);
+      if (message) return message.id;
+      if (!page.before) return undefined;
+      if (seen.has(page.before)) break;
+      before = page.before;
+      seen.add(before);
+    }
+    throw new Hmc1ProtocolError("UNAVAILABLE", "Could not finish quote lookup");
+  }
+
   async sendMessage(
     conversationId: string,
     input: {

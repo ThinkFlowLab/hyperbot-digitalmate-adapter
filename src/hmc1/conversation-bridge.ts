@@ -188,6 +188,26 @@ export class ConversationBridge {
     return ctx;
   }
 
+  private quoteTarget(account: string, beeId: string | undefined, id: string): Message {
+    const row = this.gateway.store.getObject<Message>(account, "message", id);
+    if (!row || row.deleted || row.value.bee_id !== beeId)
+      throw new Hmc1ProtocolError("NOT_FOUND", "Invalid quote target");
+    return row.value;
+  }
+
+  private async resolveQuote(account: string, beeId: string | undefined, conversation: string, id: string) {
+    const message = this.quoteTarget(account, beeId, id);
+    const local = beeId && id.startsWith(HISTORY_PREFIX) ? id.slice(HISTORY_PREFIX.length) : id;
+    // Completed foreground replies have stable run-derived IDs on HM-C1.
+    // User messages and scheduled deliveries already carry upstream IDs.
+    if (message.author === "user" || !local.startsWith("msg-a-")) return local;
+    const bot = await this.hyperbot.resolveBotId(beeId);
+    const upstream = await this.hyperbot.findBotMessageId(conversation, bot, local.slice("msg-a-".length));
+    if (!upstream || this.gateway.store.currentTarget(account, conversation, bot) !== this.contextIdFor(beeId))
+      throw new Hmc1ProtocolError("NOT_FOUND", "Invalid quote target");
+    return upstream;
+  }
+
   private async ensureConversation(accountId: string, beeId?: string): Promise<string> {
     const ctx = this.ensureContext(accountId, beeId);
     const botId = await this.hyperbot.resolveBotId(beeId);
@@ -259,8 +279,7 @@ export class ConversationBridge {
     const replyTo = params.reply_to as string | undefined;
     if (params.delivery === "queue" && !beeId) throw new Hmc1ProtocolError("INVALID_ARGUMENT","Queue requires a Bee");
     if (replyTo && !this.gateway.store.getOperation(session.accountId, opId)) {
-      const row = this.gateway.store.getObject<Message>(session.accountId,"message",replyTo);
-      if (!row || row.deleted || row.value.bee_id !== beeId) throw new Hmc1ProtocolError("NOT_FOUND","Invalid quote target");
+      this.quoteTarget(session.accountId, beeId, replyTo);
     }
     const begin = this.gateway.store.beginOperation(session.accountId, opId, "message.send", params);
     if (begin.kind === "conflict") {
@@ -292,6 +311,8 @@ export class ConversationBridge {
       if (beeId) await this.directory.requireWrite(session.accountId,beeId);
       if (fileRefs.length) this.fileResolver?.claimFiles(session.accountId,fileRefs);
       const conversationId = await this.ensureConversation(session.accountId, beeId);
+      const replyToMessageId = replyTo
+        ? await this.resolveQuote(session.accountId, beeId, conversationId, replyTo) : undefined;
       const artifactIds: string[] = [];
       if (fileRefs.length > 0 && this.fileResolver) {
         for (let i = 0; i < fileRefs.length; i++) {
@@ -307,9 +328,10 @@ export class ConversationBridge {
         }
       }
 
+      if (replyTo) this.quoteTarget(session.accountId, beeId, replyTo);
       const dispatched = await this.hyperbot.sendMessage(conversationId, {
         text: text ?? "",
-        replyToMessageId: beeId && replyTo?.startsWith(HISTORY_PREFIX) ? replyTo.slice(HISTORY_PREFIX.length) : replyTo,
+        replyToMessageId,
         ...(artifactIds.length > 0 ? { artifactIds } : {}),
         idempotencyKey: opId,
       });
