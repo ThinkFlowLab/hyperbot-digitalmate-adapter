@@ -1,3 +1,4 @@
+import { privatePair } from "./private-evidence.mjs";
 import { mobileRpc } from "./mobile-rpc.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -30,6 +31,7 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
   let uploadRun;
   const hold = Promise.withResolvers();
   const assignments = new Map();
+  const receipts = new Map();
   const parallelRole = {name:"Archivist",description:"Index records",instructions:"Index the archive",capabilities:["indexing"]};
   const api = createApi({
     store, token, memories: store, logger: false, retriever: new KeywordMemories(), compressor: new RecentTurns(),
@@ -38,6 +40,7 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
       async resume(runId, step, [response]) {
         const receipt=JSON.parse(response.content);
         assert.equal(receipt.state,"succeeded");
+        receipts.set(runId,receipt);
         return { protocol:1, runId, output:receipt.reply };
       },
       async execute({runId, tools, input, history, bot}) {
@@ -50,14 +53,16 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
           assert.ok(fields.independent);
           return {protocol:1,runId,continuation:"handoff",tools:[{
             name:"send_bot_message",callId:"call",interruptId:"call",parameters:{
-              bot_id:"new",role:parallelRole,independent:true,project:input,message:input,artifact_ids:[],
+              bot_id:"new",role:parallelRole,independent:true,project:"archive",message:input,artifact_ids:[],
             },
           }]};
         }
         if (!fields && bot.name === parallelRole.name) {
           const {message} = JSON.parse(input);
-          assignments.set(message,{runId,botId:bot.id});
+          const interval={id:runId,start:performance.now()};
+          assignments.set(message,{runId,botId:bot.id,interval});
           if (message === "slow") await hold.promise;
+          interval.end=performance.now();
           return {protocol:1,runId,output:"indexed "+message};
         }
         if (fields && ["check", "draft", "switch", "return"].includes(input)) {
@@ -164,7 +169,8 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
   await send("check","beebou","verified");
   assert.equal((await client.listBots()).length,2);
   assert.equal((await client.listConversations(peer.id)).length,3);
-  assert.notEqual(await checkUpload(),first);
+  const currentHome=await checkUpload();
+  assert.notEqual(currentHome,first);
   await send("draft","beebou","drafted");
   assert.equal((await client.listBots()).length,3);
   assert.deepEqual(await history(target),[]);
@@ -211,6 +217,7 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
     await until(async()=>(await history({})).some(m=>m.text==="indexed slow"),"missing slow output");
     await stop();
     await start();
+    const records=[];
     for (const [key,a] of assignments) {
       assert.ok(await status(key,"succeeded"));
       const task=(await tasks()).find(row=>row.run_id===a.runId);
@@ -220,6 +227,32 @@ test("HM-C1 to Hyperbot: private peers survive reset and restart, private chats 
       assert.ok(items.every(item=>item.task_id==="task-"+a.runId));
       assert.equal((await history({})).filter(m=>m.text==="indexed "+key).length,1);
       assert.deepEqual(await history({bee_id:a.botId}),[]);
+      const child=await client.getRun(a.runId);
+      const parent=await client.getRun(child.parentRunId);
+      const source=(await client.conversationChat(parent.conversationId)).runs.find(r=>r.run.id===parent.id).sourceMessageId;
+      const reply=(await history({})).find(m=>m.reply_to===source && m.author==="beebou");
+      records.push({parent,source,child,receipt:receipts.get(parent.id),task,reply,interval:a.interval});
     }
+    const evidence={home:initial[0].id,conversation:currentHome,authorized:new Set((await client.listBots()).filter(b=>!b.shared).map(b=>b.id)),records};
+    const verified=privatePair(evidence);
+    assert.ok(verified.confirmed && verified.overlapMs>0,JSON.stringify(verified));
+    t.diagnostic("Observed concurrent execution in ms " + verified.overlapMs.toFixed(2));
+    const change=fn=>{
+      const copy=structuredClone(evidence);
+      fn(copy.records[1],copy.records[0],copy);
+      return privatePair(copy);
+    };
+    for(const mutate of [
+      (b,a)=>{b.child.botId=b.task.bee_id=b.receipt.bot_id=a.child.botId;},
+      (b,a)=>{b.reply=a.reply;},
+      (b,a)=>{b.receipt=a.receipt;},
+      b=>{b.parent.conversationId=randomUUID();},
+      b=>{b.reply=undefined;},
+      b=>{b.child.state="running";},
+      (b,a,e)=>{e.authorized.delete(b.child.botId);},
+    ]) assert.deepEqual(change(mutate),{confirmed:false,overlapMs:null});
+    assert.deepEqual(change(b=>{b.interval=undefined;}),{confirmed:true,overlapMs:null});
+    assert.deepEqual(change((b,a)=>{b.interval.start=a.interval.end;b.interval.end=a.interval.end+1;}),
+      {confirmed:true,overlapMs:0});
   });
 });
